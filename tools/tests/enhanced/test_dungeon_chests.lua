@@ -28,7 +28,7 @@ return function(T)
   end
   local function by_index(set)
     local t = {}
-    for _, c in ipairs(set.chests) do t[c.index] = c end
+    for _, c in ipairs(set.chests) do t[c.index + 1] = c end      -- 1-based position; .index is the 0-based slot
     return t
   end
 
@@ -45,10 +45,10 @@ return function(T)
     local set = g.st.chests_set
     check(set ~= nil and set.back_floor == false, "chests_set called for the front floor")
     eq(#set.chests, 8, "eight chests (CC:406)")
-    eq(set.chests[1].index, 3, "the map and crystal chests are skipped")
-    eq(set.chests[8].index, 10, "...and the ninth chest is left alone")
-    T.deep_eq(set.chests[1], {index = 3, item = 145, large = false}, "roll 100 < 880: item chest, dbcFirstHalfItems[1] = 145")
-    T.deep_eq(set.chests[2], {index = 4, item = 260, large = true, trap = 3}, "roll 900: weapon chest, dbcFirstHalfWeapons[2], trap roll 3")
+    eq(set.chests[1].index, 2, "the map and crystal chests are skipped")
+    eq(set.chests[8].index, 9, "...and the ninth chest is left alone")
+    T.deep_eq(set.chests[1], {index = 2, item = 145, large = false}, "roll 100 < 880: item chest, dbcFirstHalfItems[1] = 145")
+    T.deep_eq(set.chests[2], {index = 3, item = 260, large = true, trap = 3}, "roll 900: weapon chest, dbcFirstHalfWeapons[2], trap roll 3")
     eq(set.chests[3].large, false, "default rolls: item chests carry no trap"); eq(set.chests[3].trap, nil, "item chest: no trap")
   end
 
@@ -104,7 +104,7 @@ return function(T)
     g2.st.chests = S.chests({199, 233, 234, 200, 201, 202, 203, 204, 205, 206, 207, 208})
     script(g2.E, {}, 0)
     build(g2)
-    eq(g2.st.chests_set.chests[1].index, 4, "owning neither: skip key, map, crystal (offset 0xC0)")
+    eq(g2.st.chests_set.chests[1].index, 3, "owning neither: skip key, map, crystal (offset 0xC0)")
   end
 
   do -- Chronicle 2 doubles the weapon share and drops the Powerup reroll
@@ -170,10 +170,11 @@ return function(T)
   do -- back floor: 7 chests, size rolled first, 178 reroll even with Chronicle 2, quest item replaces the first item chest
     local g = game()
     g.E.chronicle2_owned = function() return true end
-    g.st.chests = S.chests({200, 201, 202, 203, 204, 205, 206, 207, 208})
-    local n = script(g.E, {0, 51, 79, 0}, 0)
-    build(g, 0, 2, true)
-    local set = g.st.chests_set
+    g.st.chests = S.chests({233, 234, 200})
+    g.st.back_chests = S.chests({200, 201, 202, 203, 204, 205, 206, 207, 208})
+    local n = script(g.E, {0, 0, 0, 51, 79, 0}, 0)      -- the front chest's size and item, then the back floor's
+    build(g, 0, 2)
+    local set = g.st.sets.back
     check(set.back_floor == true, "chests_set for the back floor")
     eq(#set.chests, 7, "seven back-floor chests (CC:496)")
     eq(g.E.data.backfloor_items[52], 178, "the table's 52nd entry is Powerup Powder")
@@ -184,14 +185,12 @@ return function(T)
     local g = game()
     g.E.set_flag("quest_hint_laura", 1)
     g.st.chests = S.chests({233, 234, 200})
+    g.st.back_chests = S.chests({200, 201, 202})
     script(g.E, {67}, 0)
     build(g)
     eq(g.E.chest_quest_armed(), 171, "roll 67 > 66 arms item 171 (Medusa Powder)")
-    g.st.chests = S.chests({200, 201, 202})
-    script(g.E, {}, 0)
-    build(g, 0, 2, true)
-    eq(g.st.chests_set.chests[1].item, 171, "the first back-floor item chest holds it")
-    check(g.st.chests_set.chests[2].item ~= 171, "...only the first")
+    eq(g.st.sets.back.chests[1].item, 171, "the first back-floor item chest holds it")
+    check(g.st.sets.back.chests[2].item ~= 171, "...only the first")
     local g2 = game()
     g2.E.set_flag("quest_hint_laura", 1)
     g2.st.chests = S.chests({233, 234, 200})
@@ -222,6 +221,18 @@ return function(T)
     script(g6.E, {86}, 0)
     build(g6, 6, 5)
     eq(g6.E.chest_quest_armed(), 241, "86 arms the Magical Lamp (241)")
+  end
+
+  do -- holes: a missing slot (mimic / unused box) must not shift the later chests (index by chest.chest)
+    local g = game()
+    g.st.chests = S.chests({233, 234, 200, 201, 202, 203, 204, 205, 206, 207, 208}, {1})   -- slot 1 (the crystal chest) is absent
+    script(g.E, {}, 0)
+    build(g)
+    local idx = {}
+    for _, c in ipairs(g.st.chests_set.chests) do idx[#idx + 1] = c.index end
+    table.sort(idx)
+    -- first is the map, owning neither: window starts at slot 2, slots 2..9 (not 2..9 shifted by the hole)
+    eq(table.concat(idx, ","), "2,3,4,5,6,7,8,9", "window is slots start..start+7 by real slot number")
   end
 
   do -- chests that are not there yet are retried; the call is not made twice

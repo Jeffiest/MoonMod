@@ -25,7 +25,7 @@ E.broken_dagger_stats = BROKEN_DAGGER
 
 local P_ = E.data.popups
 
-E.feature("cheats_codes", {"world.get"}, function()
+E.feature("cheats_codes", {"input.state", "world.get"}, function()
   local inputs, previous, god = {}, 0, false
 
   local function add(m)                                        -- CheatCodes.cs:149-166 Add

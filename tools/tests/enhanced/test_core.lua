@@ -56,13 +56,17 @@ return function(T)
   do
     local g = T.new_game({core_only = true})
     local E = g.E
-    local hit = false
-    E.after(10, function() hit = true end)
+    local hit, early = false, false
+    E.after(10, function() early = true end)
     g:emit("game.tick", {frame = 100})
     eq(E.frame, 100, "E.frame follows the frame number game.tick carries")
-    check(hit, "a timer due before that frame fires when the clock jumps")
+    check(not early, "a timer made before the first tick counts its delay from that tick (mid-session enable: not due at once)")
+    E.after(10, function() hit = true end)
+    g:emit("game.tick", {frame = 200})
+    check(hit, "a timer made after the first tick fires when the clock jumps past it")
+    check(early, "...and so does the earlier one")
     g:emit("game.tick", {})
-    eq(E.frame, 101, "a game.tick with no frame counts on by one")
+    eq(E.frame, 201, "a game.tick with no frame counts on by one")
   end
 
   do -- one timer failing does not stop the others, and is logged
@@ -185,7 +189,7 @@ return function(T)
     check(not ran.needs_missing, "a feature with a missing op in `needs` is skipped")
     local warn = g.fake:logs_matching("needs_missing is off")
     eq(#warn, 1, "the skipped feature is logged once")
-    eq(warn[1] and warn[1].level, "warn", "...at warn level")
+    eq(warn[1] and warn[1].level, "warning", "...at warning level (the engine has no 'warn')")
     check(warn[1] and warn[1].message:find("georama.river_set", 1, true) and warn[1].message:find("dungeons.nonesuch", 1, true)
           and not warn[1].message:find("economy.get", 1, true), "the log names exactly the missing ops")
     check(#g.fake:logs_matching("setup_error failed to start: .*cannot start") == 1, "a feature whose setup raises is logged as an error")
@@ -202,71 +206,108 @@ return function(T)
     check(arg1 == E, "setup(E) receives the core table")
   end
 
-  -- Per-slot state: write through when game.save.written is not supported -----------------------------------------------
+  -- Per-save state: write through when game.save.written is not supported ---------------------------------------------
+  local SAVE_EVENTS = {"game.save.written", "game.save.loaded"}
+  local function recorder(E)
+    local runs = {}
+    E.on_state_loaded(function(info) runs[#runs + 1] = info.reason end)
+    return runs
+  end
+
   do
     local g = T.new_game({core_only = true})
     local E = g.E
     local fake = g.fake
     check(not E.has("game.save.written"), "without the save events E.has('game.save.written') is false")
+    eq(E.save_mode, "write_through", "...and the state is written through")
     eq(E.flag("quest", "none"), "none", "E.flag returns the default for an unset flag")
     E.set_flag("quest", "started")
     T.deep_eq(fake:slot_data("slot:1:7"), {flags = {quest = "started"}, v = 1}, "set_flag writes the slot's state through at once, under slot:<id>:<generation>")
     eq(E.flag("quest"), "started", "E.flag reads it back")
     E.set_flag("done", false)
     eq(E.flag("done", true), false, "a false flag is kept, not replaced by the default")
+    local w = fake.s.save_writes
+    E.set_flag("done", false)
+    eq(fake.s.save_writes, w, "setting a flag to the value it has writes nothing")
     E.set_flag("deep", {n = 1})
     E.state.flags.deep.n = 2
     eq(fake:slot_data("slot:1:7").flags.deep.n, 1, "the committed copy is not aliased to the live state (the engine stores by value)")
 
-    -- a fresh E over the same fake world reads what was written
-    g.E = nil
     local g2 = T.new_game({core_only = true})
     g2.fake.s.save = fake.s.save
     eq(g2.E.flag("quest"), "started", "a new run of the mod reads the slot's saved flags")
 
-    -- going to the title forgets the live state
     fake:to_title()
     eq(E.state, nil, "entering the title scene drops the live state")
   end
 
-  do -- another slot, another record
+  do -- E.flag is cheap: the slot key is read on scene / save / session events only
     local g = T.new_game({core_only = true})
     local E, fake = g.E, g.fake
+    E.flag("a"); fake:enter_town()
+    local n = fake:call_count("save.slot_id")
+    local reads = fake:call_count("save.get")
+    for i = 1, 50 do E.flag("a"); E.set_flag("b", i) end
+    eq(fake:call_count("save.slot_id"), n, "50 flag reads and writes call save.slot_id 0 times")
+    eq(fake:call_count("save.get"), reads, "...and do not read the mod save again")
+  end
+
+  do -- fallback: loads go through the title; each slot has its own record
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    local runs = recorder(E)
     E.set_flag("a", 1)
-    fake:to_title(); fake:load_save(2, 9)
+    fake:to_title(); fake:load_save(2, 9); fake:enter_town()
     eq(E.flag("a", "unset"), "unset", "slot 2 starts with fresh flags")
     E.set_flag("b", 2)
     check(fake:slot_data("slot:2:9") ~= nil and fake:slot_data("slot:2:9").flags.a == nil, "slot 2's record holds only its own flags")
     eq(fake:slot_data("slot:1:7").flags.b, nil, "slot 1's record is untouched")
-    fake:to_title(); fake:load_save(1, 7)
+    fake:to_title(); fake:load_save(1, 7); fake:enter_town()
     eq(E.flag("a"), 1, "going back to slot 1 restores its flags")
-    fake:to_title(); fake:load_save(1, 8)
+    fake:to_title(); fake:load_save(1, 8); fake:enter_town()
     eq(E.flag("a", "unset"), "unset", "the same slot number with a new generation (deleted and reused) is a different record")
+    T.deep_eq(runs, {"enter", "enter", "enter"}, "on_state_loaded ran on the first scene after each title")
+    fake:enter_dungeon(1, 0); fake:enter_town()
+    eq(#runs, 3, "...and not on ordinary scene changes")
   end
 
-  do -- no slot at all (a new game before its first save)
+  do -- fallback: load slot 1, save to slot 2: the live progress goes with it
     local g = T.new_game({core_only = true})
     local E, fake = g.E, g.fake
-    fake:to_title(); fake:load_save(nil)
+    fake.s.save["slot:2:3"] = {flags = {old = "slot 2's old playthrough"}, v = 1}
+    local runs = recorder(E)
+    fake:enter_town()
+    E.set_flag("progress", 5)
+    fake:save(2, 3)                            -- no event without E24: seen at the next scene entry
+    eq(E.flag("progress"), 5, "the live flags stay after saving to another slot")
+    fake:enter_dungeon(1, 0)
+    eq(E.state_key, "slot:2:3", "the next scene sees the new key and moves the state to it")
+    eq(E.flag("progress"), 5, "the live progress is kept (not swapped for slot 2's old flags)")
+    eq(E.flag("old", "none"), "none", "slot 2's old record is not read")
+    eq(fake:slot_data("slot:2:3").flags.progress, 5, "slot 2's record now holds the live state")
+    eq(fake:slot_data("slot:1:7").flags.progress, 5, "slot 1 keeps what was written through before")
+    E.set_flag("later", 1)
+    eq(fake:slot_data("slot:1:7").flags.later, nil, "later flags go to slot 2 only")
+    T.deep_eq(runs, {"enter"}, "a save does not run on_state_loaded")
+  end
+
+  do -- fallback: a nil slot (first game on an install) is stored nowhere until the first save
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    fake:to_title(); fake:load_save(nil); fake:enter_town()
     E.set_flag("x", 1)
-    check(fake:slot_data("slot:none") ~= nil, "with no numbered slot the state is kept under slot:none")
+    eq(fake:slot_data("slot:none"), nil, "nothing is stored under slot:none")
+    eq(fake.s.save_writes, nil, "nothing is written at all")
+    fake:save(1, 4); fake:enter_dungeon(1, 0)
+    eq(fake:slot_data("slot:1:4") and fake:slot_data("slot:1:4").flags.x, 1, "the first save carries the live flags to the new slot")
   end
 
-  do -- the hazard of write-through with no title transition between saves
-    local g = T.new_game({core_only = true})
-    local E, fake = g.E, g.fake
-    E.set_flag("only_in_slot_1", true)
-    fake:load_save(2, 9)                       -- the player loads slot 2 from the menu; nothing tells the mod
-    E.set_flag("other", 1)
-    T.known(fake:slot_data("slot:2:9") == nil or fake:slot_data("slot:2:9").flags.only_in_slot_1 == nil,
-            "write-through: slot 1's flags are not written into slot 2's record when a load does not pass through the title (commit_state re-derives the key from the current slot but keeps the old state; core.lua should reload when slot_key() ~= E.state_key)")
-  end
-
-  -- Per-slot state: commit on save when the save events are supported -------------------------------------------------
+  -- Per-save state: commit on save when the save events are supported -------------------------------------------------
   do
-    local g = T.new_game({core_only = true, supports = {"game.save.written", "game.save.loaded"}})
+    local g = T.new_game({core_only = true, supports = SAVE_EVENTS})
     local E, fake = g.E, g.fake
     check(E.has("game.save.written"), "with the save events E.has says so")
+    eq(E.save_mode, "commit_on_save", "...and the state is committed on save")
     E.set_flag("seen_intro", true)
     eq(fake:slot_data("slot:1:7"), nil, "set_flag does not write to the save data before the game saves")
     eq(E.flag("seen_intro"), true, "...but the live state has it")
@@ -276,7 +317,7 @@ return function(T)
     fake:load_save(1, 7)                       -- reload the same slot without saving: back to what was saved
     eq(E.flag("seen_intro"), true, "loading a save puts the flags back to the saved values")
     eq(E.flag("later", "unset"), "unset", "...and drops what was not saved")
-    fake:load_save(2, 3)
+    fake:to_title(); fake:load_save(2, 3); fake:enter_town()
     eq(E.flag("seen_intro", "unset"), "unset", "loading another slot reads that slot's record")
     E.set_flag("two", true); fake:save()
     check(fake:slot_data("slot:2:3") ~= nil and fake:slot_data("slot:2:3").flags.two == true, "a save in slot 2 commits to slot 2's key")
@@ -284,10 +325,154 @@ return function(T)
     eq(fake.s.save_writes, 2, "only the two saves wrote to the save data")
   end
 
-  do -- a save before any flag was set writes nothing
-    local g = T.new_game({core_only = true, supports = {"game.save.written", "game.save.loaded"}})
+  do -- a save before any flag was used writes nothing
+    local g = T.new_game({core_only = true, supports = SAVE_EVENTS})
     g.fake:save()
     eq(g.fake.s.save_writes, nil, "saving with no live state writes nothing")
+  end
+
+  do -- E24: load slot 1, save to slot 2
+    local g = T.new_game({core_only = true, supports = SAVE_EVENTS})
+    local E, fake = g.E, g.fake
+    fake.s.save["slot:1:7"] = {flags = {p = 1}, v = 1}
+    fake.s.save["slot:2:3"] = {flags = {old = true}, v = 1}
+    local runs = recorder(E)
+    fake:to_title(); fake:load_save(1, 7)
+    eq(#runs, 0, "a load at the title waits for the world")
+    fake:enter_town()
+    T.deep_eq(runs, {"load"}, "...and runs on_state_loaded at the first scene, once")
+    E.set_flag("p", 2)
+    fake:save(2, 3)
+    eq(E.flag("p"), 2, "saving to slot 2 keeps the live progress")
+    eq(E.flag("old", "none"), "none", "...and does not read slot 2's old record")
+    T.deep_eq(fake:slot_data("slot:2:3"), {flags = {p = 2}, v = 1}, "slot 2 gets the live state")
+    eq(fake:slot_data("slot:1:7").flags.p, 1, "slot 1 keeps what it saved")
+    eq(#runs, 1, "a save does not run on_state_loaded")
+  end
+
+  do -- E24: a new game starts fresh and is stored nowhere until its first save, which carries it
+    local g = T.new_game({core_only = true, supports = SAVE_EVENTS})
+    local E, fake = g.E, g.fake
+    fake.s.save["slot:1:7"] = {flags = {old_game = true}, v = 1}
+    local runs = recorder(E)
+    fake:to_title()
+    eq(E.flag("old_game", false), true, "a read at the title (feature setup) sees the last slot")
+    fake:new_game(); fake:enter_town()
+    eq(E.flag("old_game", false), false, "a new game (no load event since the title) starts fresh")
+    eq(E.state_key, nil, "...belonging to no save")
+    T.deep_eq(runs, {"new_game"}, "on_state_loaded ran with reason new_game")
+    E.set_flag("n", 1); fake:enter_dungeon(1, 0); fake:enter_town()
+    eq(fake:slot_data("slot:1:7").flags.n, nil, "the last-used slot's record is not touched by the new game")
+    fake:save(1, 8)
+    eq(fake:slot_data("slot:1:8") and fake:slot_data("slot:1:8").flags.n, 1, "the first save stores the new game's flags under its own key")
+    eq(fake:slot_data("slot:1:7").flags.old_game, true, "...and the old record stays as it was")
+  end
+
+  do -- sandbox / visit sessions: fresh, never stored, dropped at the end
+    local g = T.new_game({core_only = true, supports = {"game.session.started", "game.session.ended"}})
+    local E, fake = g.E, g.fake
+    local runs = recorder(E)
+    fake:enter_town(); E.set_flag("main", 1)
+    local writes = fake.s.save_writes
+    fake:start_session("sandbox")
+    eq(E.flag("main", "none"), "none", "a sandbox session starts with fresh flags")
+    fake:enter_dungeon(1, 0)
+    T.deep_eq(runs, {"enter", "session"}, "on_state_loaded runs for the session at its first scene")
+    E.set_flag("s", 1)
+    eq(fake.s.save_writes, writes, "nothing is written during the session")
+    fake:enter_dungeon(1, 1)
+    eq(E.flag("s"), 1, "the session state lasts across its scenes")
+    fake:end_session("ended"); fake:to_title(); fake:load_save(1, 7); fake:enter_town()
+    eq(E.flag("main"), 1, "after the session the save's flags are back")
+    eq(E.flag("s", "none"), "none", "...and the session's are gone")
+  end
+
+  do -- mid-session enable: on_state_loaded runs on the first tick
+    local g = T.new_game({core_only = true})
+    local runs = recorder(g.E)
+    g:tick(1)
+    T.deep_eq(runs, {"enable"}, "enabled in the town: on_state_loaded runs on the first tick")
+    g:tick(5)
+    eq(#runs, 1, "...once")
+  end
+
+  do -- normal start at the title: nothing runs until the game is entered
+    local g = T.new_game({core_only = true, context = "title"})
+    local runs = recorder(g.E)
+    g:tick(3)
+    eq(#runs, 0, "at the title no on_state_loaded run")
+    g.fake:load_save(1, 7); g.fake:enter_town()
+    T.deep_eq(runs, {"enter"}, "...the first scene runs it")
+  end
+
+  do -- raw game.save.loaded in game runs it at once
+    local g = T.new_game({core_only = true})
+    local runs = recorder(g.E)
+    g:emit("game.save.loaded", {})
+    T.deep_eq(runs, {"load"}, "game.save.loaded in the world runs on_state_loaded")
+  end
+
+  -- Logging, rng, per-tick cache, staggering, permissions -------------------------------------------------------------
+  do
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    E.log("warn", "w"); E.log("bogus", "b")
+    eq(#fake:logs_matching("%] w$"), 1, "E.log('warn') is logged")
+    eq(fake:logs_matching("%] w$")[1].level, "warning", "...as warning")
+    eq(fake:logs_matching("%] b$")[1].level, "info", "an unknown level is logged as info")
+    eq(fake.s.refused_logs, nil, "no log line was refused")
+    local r, err = g.moonmod.log("warn", "x")
+    check(r == nil and err ~= nil and fake.s.refused_logs == 1, "the fake, like the engine, refuses level 'warn'")
+    eq(E.rng.next(0), 0, "rng.next(0) is 0 (C# Random.Next(0)), not an error")
+    eq(E.rng.next(1), 0, "rng.next(1) is 0")
+  end
+
+  do
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    local a = E.world(); local b = E.world(); E.player(); E.player()
+    check(a ~= nil and a == b, "E.world() returns the same result within a tick")
+    eq(fake:call_count("world.get"), 1, "world.get called once for two E.world()")
+    eq(fake:call_count("player.get"), 1, "player.get called once for two E.player()")
+    g:tick(1)
+    local before = fake:call_count("world.get")
+    E.world()
+    eq(fake:call_count("world.get"), before + 1, "a new tick reads again")
+    E.uncache(); E.world()
+    eq(fake:call_count("world.get"), before + 2, "E.uncache drops the cache")
+  end
+
+  do -- E.every staggers polls of the same interval
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local first = {}
+    for i = 1, 4 do
+      E.every(15, function() if not first[i] then first[i] = E.frame end end)
+    end
+    g:tick(30)
+    T.deep_eq(first, {15, 14, 13, 12}, "four 15-tick polls made together first run on four different ticks, none later than 15")
+  end
+
+  do -- permissions: E.has follows mod.json; a permission refusal turns the op off
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    local want = {}
+    for _, p in ipairs(fake.manifest.permissions or {}) do want[p] = true end
+    local have = {}
+    for _, p in ipairs(E.permissions) do have[p] = true end
+    T.deep_eq(have, want, "E.permissions matches mod.json's permissions")
+    g.moonmod.api.list = function()
+      return {{path = "economy.get", permission = "game.read"}, {path = "test.secret", permission = "not.granted"}}
+    end
+    fake:define_op("test.secret", function() return {} end)
+    check(E.has("economy.get"), "an op whose permission mod.json lists is supported")
+    check(not E.has("test.secret"), "an op whose permission mod.json lacks is not")
+    fake:define_op("test.locked", function() return nil, {code = "permission_denied", message = "manifest permission is required: x"} end)
+    check(E.has("test.locked"), "test.locked looks supported at first")
+    E.call("test.locked"); E.call("test.locked")
+    check(not E.has("test.locked"), "after a permission_denied it is off")
+    eq(#fake:logs_matching("test.locked is off"), 1, "...logged once")
+    eq(fake:logs_matching("test.locked is off")[1].level, "warning", "...at warning level")
   end
 
   -- Popups -------------------------------------------------------------------------------------------------------------

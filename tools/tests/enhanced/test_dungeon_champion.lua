@@ -134,6 +134,8 @@ return function(T)
     build(g); g:tick(13)
     check(g.E.champion.rolled, "rolled")
     g:emit("game.dungeon.generated", {dungeon_id = 0, floor_id = 2, back_floor = true})
+    check(g.E.champion.rolled, "the back floor being built at floor load changes nothing")
+    g.st.on_back = true; g:tick(30)
     eq(g.E.champion.rolled, false, "entering the back floor resets rolled (Dungeon.cs:1253)")
   end
 

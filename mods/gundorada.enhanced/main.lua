@@ -155,8 +155,9 @@ end
 -- E.frame is 0 until the first game.tick, which carries the runtime's frame number (a large number after a mid-session
 -- enable or a hot reload). A timer created before that tick is placed when it arrives, counting its delay from the
 -- frame before it, so setup's timers do not all come due at once on the first tick.
--- E.every spreads its timers: the n-th E.every first runs (n mod interval) frames after its interval, so polls with the
--- same interval made at the same time fall on different ticks. Later runs keep the interval.
+-- E.every spreads its timers: the n-th E.every first runs (n mod interval) frames before its interval is up (never
+-- later than one interval), so polls with the same interval made at the same time fall on different ticks. Later runs
+-- keep the interval.
 local timers = {}
 local synced = false
 local every_count = 0
@@ -170,7 +171,7 @@ function E.after(frames, fn)
 end
 function E.every(frames, fn)
   frames = math.max(1, math.floor(frames))
-  local t = {every = frames, delay = frames + every_count % frames, fn = fn}
+  local t = {every = frames, delay = frames - every_count % frames, fn = fn}
   every_count = every_count + 1
   if synced then place(t, E.frame) end
   table.insert(timers, t)
@@ -3128,7 +3129,7 @@ E.broken_dagger_stats = BROKEN_DAGGER
 
 local P_ = E.data.popups
 
-E.feature("cheats_codes", {"world.get"}, function()
+E.feature("cheats_codes", {"input.state", "world.get"}, function()
   local inputs, previous, god = {}, 0, false
 
   local function add(m)                                        -- CheatCodes.cs:149-166 Add
@@ -3268,7 +3269,7 @@ function E.monsters_all()
 end
 -- Live monsters left on the floor: world.get().monsters_left when the engine has it, else counted from the all-slot read; nil if unknown.
 function E.monsters_left()
-  local w = E.world and E.world() or E.call("world.get")
+  local w = E.call("world.get")                      -- fresh: called from kill events, where the per-tick cache may be stale
   if w and type(w.monsters_left) == "number" then return w.monsters_left end
   local list = E.monsters_all()
   if not list then return nil end

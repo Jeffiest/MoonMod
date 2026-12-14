@@ -37,6 +37,11 @@ function S.new_game(T, opts)
   local G = {fake = fake, game = fake.game, moonmod = fake.moonmod}
   function G.tick(_, n) fake:tick(n) end
   function G.emit(_, name, payload) return fake:emit(name, payload) end
+  -- ops the test lists as unsupported stay unsupported (the helpers below would otherwise define them again)
+  local no = {}
+  for _, p in ipairs(opts.unsupported or {}) do no[p] = true end
+  local raw_define = fake.define_op
+  function fake:define_op(path, fn) if not no[path] then return raw_define(self, path, fn) end end
   local st = {walking = true, calls = {}, chests = {}, selection = nil, motion = 0, character = nil}
   G.st = st
   local function rec(name, a) st.calls[#st.calls + 1] = {name = name, args = a}; return a end
@@ -122,6 +127,7 @@ function S.new_game(T, opts)
       return {buttons = w}
     end)
   end
+  local base_get = fake.game.player.get
   fake:define_op("player.get", function()
     local r = base_get()
     if r and st.weapon then r.weapon = st.weapon end
@@ -136,7 +142,7 @@ function S.new_game(T, opts)
     end
     return {back_floor = st.on_back and true or false, chests = st.chests}
   end)
-  fake:define_op("dungeons.chests_set", function(a) rec("chests_set", a); st.chests_set = a; return {changed = true} end)
+  fake:define_op("dungeons.chests_set", function(a) rec("chests_set", a); st.chests_set = a; st.sets = st.sets or {}; st.sets[a.back_floor and "back" or "front"] = a; return {changed = true} end)
   fake:define_op("dungeons.clown_rewards_set", function(a) rec("clown", a); st.clown = a; return {changed = true} end)
   fake:define_op("dungeons.deepest_floor_set", function(a) rec("deepest", a); return {changed = true} end)
   fake:define_op("dungeons.fountain_heal_set", function(a) rec("fountain", a); st.fountain = a.enabled; return {changed = true} end)

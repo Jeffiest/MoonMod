@@ -153,8 +153,9 @@ end
 -- E.frame is 0 until the first game.tick, which carries the runtime's frame number (a large number after a mid-session
 -- enable or a hot reload). A timer created before that tick is placed when it arrives, counting its delay from the
 -- frame before it, so setup's timers do not all come due at once on the first tick.
--- E.every spreads its timers: the n-th E.every first runs (n mod interval) frames after its interval, so polls with the
--- same interval made at the same time fall on different ticks. Later runs keep the interval.
+-- E.every spreads its timers: the n-th E.every first runs (n mod interval) frames before its interval is up (never
+-- later than one interval), so polls with the same interval made at the same time fall on different ticks. Later runs
+-- keep the interval.
 local timers = {}
 local synced = false
 local every_count = 0
@@ -168,7 +169,7 @@ function E.after(frames, fn)
 end
 function E.every(frames, fn)
   frames = math.max(1, math.floor(frames))
-  local t = {every = frames, delay = frames + every_count % frames, fn = fn}
+  local t = {every = frames, delay = frames - every_count % frames, fn = fn}
   every_count = every_count + 1
   if synced then place(t, E.frame) end
   table.insert(timers, t)

@@ -8,25 +8,35 @@ return function(T)
     local g = S.new_game(T, {context = "town"})
     local E = g.E
     local seen = {}
-    E.on_floor(function(f, reason) seen[#seen + 1] = reason .. ":" .. tostring(f.dungeon) .. "/" .. tostring(f.floor) .. "/" .. tostring(f.event_floor) end)
     g.fake:enter_dungeon(0, 2)
+    eq(E.floor.dungeon, 0, "scene entry seeds E.floor from world.get (the resume path)"); eq(E.floor.floor, 2, "...floor too")
+    E.on_floor(function(f, reason) seen[#seen + 1] = reason .. ":" .. tostring(f.dungeon) .. "/" .. tostring(f.floor) .. "/" .. tostring(f.event_floor) end)
     g:emit("game.dungeon.generated", {dungeon_id = 0, floor_id = 2, back_floor = false})
     T.deep_eq(seen, {"new_floor:0/2/false"}, "a built floor notifies listeners")
     eq(E.floor.dungeon, 0, "E.floor.dungeon"); eq(E.floor.floor, 2, "E.floor.floor"); check(E.floor.in_dungeon, "in_dungeon")
     g:emit("game.dungeon.generated", {dungeon_id = 0, floor_id = 3, back_floor = false})
     check(E.floor.event_floor, "DBC floor 3 is an event floor (Dungeon.cs:451)")
     g:emit("game.dungeon.generated", {dungeon_id = 0, floor_id = 3, back_floor = true})
-    eq(seen[#seen], "back_floor:0/3/true", "a back floor has its own reason")
+    check(not E.floor.back_floor, "generated{back_floor=true} fires at floor load: the party is still on the front floor")
+    eq(seen[#seen], "new_floor:0/3/true", "...and notifies nobody")
+    g.st.on_back = true; g:tick(30)
+    eq(seen[#seen], "back_floor:0/3/true", "the real entry (world.get().back_floor) has its own reason")
     check(E.floor.back_floor, "back_floor is published")
+    g.st.on_back = false; g:tick(30)
+    eq(seen[#seen], "front_floor:0/3/true", "coming back up")
+    check(not E.floor.back_floor, "back_floor cleared")
     g:emit("game.dungeon.generated", {dungeon_id = 0, floor_id = 5, back_floor = false, prebuild = true})
     eq(E.floor.floor, 3, "a prebuild in town is ignored")
     g:emit("game.dungeon.resumed", {dungeon_id = 1, floor_id = 4})
     eq(seen[#seen], "resumed:1/4/false", "resumed floors notify with their own reason")
+    g:emit("game.dungeon.generated", {dungeon_id = 2, floor_id = 0, back_floor = false, prebuild = true})
+    g:emit("game.dungeon.resumed", {dungeon_id = 2, floor_id = 0})
+    eq(seen[#seen], "new_floor:2/0/false", "a prebuilt first floor is reported as a new floor when the party arrives")
     g.fake:enter_town()
     eq(seen[#seen], "left:nil/nil/false", "leaving the dungeon clears E.floor")
     check(not E.floor.in_dungeon, "in_dungeon false in town")
     g:emit("game.scene.entered", {scene_id = "town"})
-    eq(#seen, 5, "a second town scene does not notify again")
+    eq(#seen, 7, "a second town scene does not notify again")
     -- the event-floor table of Dungeon.cs:451-482
     local want = {[0] = {3, 7, 14}, [1] = {8, 16}, [2] = {8, 17}, [3] = {8, 17}, [4] = {7, 14}, [5] = {24}, [6] = {99}}
     for d, list in pairs(want) do for _, f in ipairs(list) do check(E.is_event_floor(d, f), "event floor " .. d .. ":" .. f) end end
@@ -90,18 +100,27 @@ return function(T)
     eq(g.st.left, 1, "Circle with another button is not Circle alone")
   end
 
-  do -- RS-32 without dungeons.leave: world.transition to the dungeon's town
+  do -- RS-32 without dungeons.leave: nothing (world.transition cannot reach the dungeon towns)
     local g = S.new_game(T, {context = "town", unsupported = {"dungeons.leave"}})
     local sent
     g.fake:define_op("world.transition", function(a) sent = a; return {queued = true} end)
     g.st.selection = {dungeon_id = 2, floor_id = 0}
     g.fake:hold("Gamepad:b"); g:tick(2); g.fake:release("Gamepad:b"); g:tick(2)
-    T.deep_eq(sent, {id = "chronicle:location:queens"}, "falls back to world.transition to the dungeon's town")
+    eq(sent, nil, "no world.transition fallback")
+  end
+
+  do -- one pad read first; input.pad_get (keyboard included) when the engine has it
+    local g = S.new_game(T, {context = "town", pad_get = true})
+    g.st.selection = {dungeon_id = 1, floor_id = 0}
+    g.st.pad_word = 32; g:tick(3)
+    g.st.pad_word = 0; g:tick(3)
+    eq(g.st.left, 1, "Circle from the native pad word leaves")
   end
 
   do -- RS-30/31/81 constants
     local g = S.new_game(T, {})
-    T.deep_eq(g.st.constants, {fog_gate_frames = 50, fog_gate_step = 30, ungaga_throw_rate = 44, funds_circle_multiplier = 1.5},
+    T.deep_eq(g.st.constants, {fog_gate_frames = 50, fog_gate_step = 30, ungaga_throw_rate = 44, funds_circle_multiplier = 1.5,
+                                 trap_money_multiplier = 0.5, town_bgm_start_hour = 9.0, fishing_bite_radius = 2.0},
               "constants set at load")
     g.E.set_constants({lamb_wolf_threshold = 0.5})
     eq(g.st.constants.fog_gate_frames, 50, "set_constants keeps the others when another module adds one")

@@ -49,7 +49,7 @@ function E.monsters_all()
 end
 -- Live monsters left on the floor: world.get().monsters_left when the engine has it, else counted from the all-slot read; nil if unknown.
 function E.monsters_left()
-  local w = E.world and E.world() or E.call("world.get")
+  local w = E.call("world.get")                      -- fresh: called from kill events, where the per-tick cache may be stale
   if w and type(w.monsters_left) == "number" then return w.monsters_left end
   local list = E.monsters_all()
   if not list then return nil end

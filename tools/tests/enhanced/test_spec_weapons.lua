@@ -154,6 +154,7 @@ return function(T)
     for k, v in pairs(extra or {}) do w[k] = v end
     g.fake.s.weapons[char][0] = w
     g.fake.s.equipped[char] = 0
+    if g.E.uncache then g.E.uncache() end
   end
 
   -- =================================================================================================================
@@ -253,9 +254,8 @@ return function(T)
   case("reroll of the 10 weapons", function()
     local function pass(seq)
       local g, W = setup({context = "town"})
-      g:tick(5)
       local R = rng(g.E, {[100] = seq}, 99)
-      g:tick(60)
+      g:tick(60)    -- E.every's first run falls 1..60 ticks after load (spread, never later than one interval)
       return W.defs, R
     end
     local D, R = pass({50, 50, 50, 50, 50, 50, 50, 50, 50, 50})
@@ -315,7 +315,7 @@ return function(T)
     att.toan0, att.toan1, att.toan2, att.toan3, att.toan4 = SPH(), SPH(), SPH(), SPH(), SPH()
     att.toan5 = {slot = 0, occupied = true, item_no = 90, sphere_weapon_no = 12}
     att.xiao0 = SPH()
-    g:tick(130)
+    g:tick(250)
     local i0 = W.defs[258].instances[1]
     T.deep_eq(i0.stats, {attack = 23, endurance = 13, speed = 14, magic = 9}, "Weapons.cs:111-122 level 2 + empty sphere: +3 to attack/endurance/speed/magic")
     eq(i0.level, 5, "Weapons.cs:118 the weapon becomes +5")
@@ -324,15 +324,15 @@ return function(T)
     eq(W.defs[264].instances[1].stats.attack, 60, "Weapons.cs:115 level 7: no change")
     eq(W.defs[265].instances[1].stats.attack, 70, "Weapons.cs:112 a synthesised sphere (sphere weapon set) does not count")
     eq(W.defs[300].instances[1].stats.attack, 19, "Weapons.cs:76 the listener covers every character (Xiao level 1: +4)")
-    g:tick(130)
+    g:tick(250)
     eq(W.defs[258].instances[1].stats.attack, 23, "Weapons.cs:115,128 applied once (hasChangedBySynth)")
     att.toan0 = nil
-    g:tick(130)
+    g:tick(250)
     T.deep_eq(W.defs[258].instances[1].stats, {attack = 20, endurance = 10, speed = 11, magic = 6}, "Weapons.cs:131-141 sphere removed at +5: stats reverted")
     eq(W.defs[258].instances[1].level, 2, "Weapons.cs:137 level reverted to 5 - stored difference")
     eq(W.defs[262].instances[1].stats.attack, 42, "Weapons.cs:144 / D4 the slot-0 revert does not touch slot 2")
     att.toan2 = nil
-    g:tick(130)
+    g:tick(250)
     eq(W.defs[262].instances[1].stats.attack, 40, "D4 fix of Weapons.cs:144: slot 2 still reverts by its own stored +2")
   end)
 
@@ -491,10 +491,9 @@ return function(T)
       local g = setup()
       equip(g, "ungaga", 356)
       local R = rng(g.E, {[100] = {p[1]}})
+      g:tick(20)   -- baseline HP
       g.fake.s.chars.ungaga.hp = g.fake.s.chars.ungaga.hp - 5
-      g:tick(10)   -- baseline HP
-      g.fake.s.chars.ungaga.hp = g.fake.s.chars.ungaga.hp - 5
-      g:tick(10)
+      g:tick(20)
       eq(g.fake.s.chars.ungaga.status.stamina == true, p[2], "CustomEffects.cs:774-780 hurt, Next(100) = " .. p[1] .. ": Stamina " .. (p[2] and "given" or "not given"))
       check(R.count(100) >= 1, "CustomEffects.cs:774 rolled with Next(100)")
     end

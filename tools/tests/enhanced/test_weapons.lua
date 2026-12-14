@@ -144,8 +144,9 @@ return function(T)
   do
     local g, W = setup()
     -- Heaven's Cloud: outer < 50, inner < 50 -> poison (32, set 2 cleared); all others get 99 (no effect)
+    g:tick(2)   -- the first tick runs other modules' on_state_loaded rolls
     g.E.rng.next = rolls({10, 10})
-    g:tick(60)
+    g:tick(60)    -- E.every runs once per 60 ticks; any 60-tick window holds exactly one pass
     eq(W.defs[271].flags, 32, "Heaven's Cloud rolled Poison")
     g.E.rng.next = rolls({10, 90})
     g:tick(60)
@@ -189,26 +190,26 @@ return function(T)
         return {changed = true}
       end)
     end})
-    g:tick(130)
+    g:tick(250)
     eq(W.defs[258].instances[1].stats.attack, 20, "no sphere: nothing changes")
     att.toan0 = {slot = 0, occupied = true, item_no = 90, sphere_weapon_no = 0}
     att.toan1 = {slot = 0, occupied = true, item_no = 90, sphere_weapon_no = 0}
-    g:tick(130)
+    g:tick(250)
     local s = W.defs[258].instances[1].stats
     eq(s.attack, 23, "PW-10 empty sphere: +5-level (3) attack")
     eq(s.magic, 8, "magic +3")
-    g:tick(130)
+    g:tick(250)
     eq(W.defs[258].instances[1].stats.attack, 23, "applied once")
     -- D4: removing the sphere reverts the SAME weapon, and slot 1's state is untouched
     att.toan0 = nil
-    g:tick(130)
+    g:tick(250)
     eq(W.defs[258].instances[1].stats.attack, 20, "sphere removed: the weapon is reverted")
     eq(W.defs[260].instances[1].stats.attack, 33, "D4: the other weapon keeps its +3 (no cross-slot reset)")
     att.toan1 = nil
-    g:tick(130)
+    g:tick(250)
     eq(W.defs[260].instances[1].stats.attack, 30, "the other weapon reverts later with its own stored value")
     att.toan0 = {slot = 0, occupied = true, item_no = 90, sphere_weapon_no = 7}
-    g:tick(130)
+    g:tick(250)
     eq(W.defs[258].instances[1].stats.attack, 20, "a synthesised sphere does not count")
   end
 
@@ -245,6 +246,7 @@ return function(T)
     g.fake.s.weapons[char][slot] = {item_no = weapon, level = 1, attack = 40, endurance = 5, speed = 5, magic = 5, durability = 50,
       durability_f = 50.0, elements = {0, 0, 0, 0, 0}, vs_monster = {}, flags = 0, experience = 0}
     g.fake.s.equipped[char] = slot
+    if g.E.uncache then g.E.uncache() end   -- E.player() caches per tick
   end
   local function use_fake_weapons(g, W)
     -- player.get of the fake reads S.weapons; weapons.get stays the test's
@@ -351,15 +353,15 @@ return function(T)
       g.fake:define_op("combat.status_add", function(a) stops[#stops + 1] = a; return {} end)
     end})
     dungeon_world(g, "ungaga", 356)
-    g:tick(10)   -- baseline HP
+    g:tick(20)   -- baseline HP
     g.E.rng.next = function() return 10 end
     g.fake.s.chars.ungaga.hp = g.fake.s.chars.ungaga.hp - 5   -- any HP drop (not only a hit event)
-    g:tick(10)
+    g:tick(20)
     check(g.fake.s.chars.ungaga.status.stamina, "RS-52 30%: Stamina when hurt")
     g.fake.s.chars.ungaga.status.stamina = nil
     g.E.rng.next = function() return 30 end
     g.fake.s.chars.ungaga.hp = g.fake.s.chars.ungaga.hp - 5
-    g:tick(10)
+    g:tick(20)
     check(not g.fake.s.chars.ungaga.status.stamina, "roll 30 is not < 30")
     dungeon_world(g, "ungaga", 357)
     local a = g.fake:spawn_monster({hp = 50})
@@ -379,7 +381,7 @@ return function(T)
     g.E.rng.next = function() i = i + 1; return seq[i] or 99 end
     g.fake:emit("game.enemy_hit", {attacker = "osmond", native_weapon_id = 373, entity = g.fake:handle(a), damage = 1})
     g.fake:emit("game.enemy_hit", {attacker = "osmond", native_weapon_id = 373, entity = g.fake:handle(a), damage = 1})
-    g:tick(20)
+    g:tick(35)   -- spread first run: 15..29 frames
     eq(#stops, 1, "RS-54 one roll per enemy per 250 ms window")
     eq(stops[1] and stops[1].status, "slow", "effect 3 = goo")
     -- Star Breaker

@@ -47,9 +47,9 @@ return function(T)
   do -- mute music forces battle music off and stops the music at each area change
     local g = S.new_game(T, {settings = {mute_music = true}})
     T.deep_eq(g.st.mute, {groups = {"battle_bgm"}}, "mute forces no_battle_music (ModWindow.cs:352)")
-    eq(g.st.bgm_stops, 1, "music stopped at once")
+    eq(g.st.bgm_stops, nil, "the current track is not stopped: mute only affects the next area (ModWindow.cs: 'only updates after changing area')")
     g.fake:enter_dungeon(0, 1)
-    check(g.st.bgm_stops >= 2, "stopped again on the next scene")
+    check((g.st.bgm_stops or 0) >= 1, "stopped on the next scene")
     local n = g.st.bgm_stops
     g:emit("game.world.location_changed", {})
     eq(g.st.bgm_stops, n + 1, "...and on a location change")

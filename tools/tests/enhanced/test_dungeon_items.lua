@@ -109,39 +109,36 @@ return function(T)
     eq(g.st.left, nil, "Repair Powder never leaves")
   end
 
-  do -- RS-35: the game's own Leave Dungeon uses an active Escape Powder when the bag has none
-    local g = game()
-    g.fake:set_quick(1, 175, 2)
-    g:emit("game.item_used", {item_no = 175, native = true})
-    eq(g.fake:count(175), 1, "menu escape: one active Escape Powder used")
-    local g2 = game()
-    g2.fake:set_quick(1, 175, 2); g2.fake:give_bag(175, 1)
-    g2:emit("game.item_used", {item_no = 175, native = true})
-    eq(g2.fake:count(175), 3, "the bag has one: the game used that one, the active ones stay")
-    local g3 = game()
-    g3.fake:set_quick(1, 175, 2)
-    g3.fake:hold(SQ); g3:tick(2); g3.fake:release(SQ); g3:tick(32); g3.fake:hold(SQ); g3:tick(1); g3.fake:release(SQ)
-    eq(g3.fake:count(175), 1, "active escape used once")
-    g3:emit("game.item_used", {item_no = 175, native = true})
-    eq(g3.fake:count(175), 1, "...and not counted again for the same leave (dunUsedActiveEscape)")
-    local g4 = game()
-    g4.fake:set_quick(1, 175, 2)
-    g4:emit("game.item_used", {item_no = 175})
-    eq(g4.fake:count(175), 2, "an item use by a mod call is not a menu escape")
-    g4:emit("game.dungeon.left_by_escape", {})
-    eq(g4.fake:count(175), 1, "game.dungeon.left_by_escape does the same")
-  end
-
   do -- the selected slot wins when the engine reports it
     local g = game()
     g.fake:set_quick(1, 175, 1); g.fake:set_quick(2, 177, 1)
     local base = g.game.items.quick_slots
     g.fake:define_op("items.quick_slots", function()
-      local t = base(); t[2].selected = true; return t
+      local t = base(); t[1].selected = false; t[2].selected = true; return t
     end)
     g.st.weapon = {item_no = 261, slot = 0, durability = 10, durability_max = 50}
     g.fake:define_op("weapons.durability_set", function() return {} end)
     g.fake:hold(SQ); g:tick(2)
     eq(g.fake:boxes()[1].text, "Used Repair Powder!", "so Square repairs and does not ask to leave")
+  end
+
+  do -- no `selected` from the engine: no fallback, Square does nothing
+    local g = game()
+    g.fake:set_quick(1, 175, 1)
+    g.st.no_selected = true
+    g.fake:hold(SQ); g:tick(3)
+    eq(#g.fake:boxes(), 0, "without items.quick_slots .selected nothing is triggered")
+  end
+
+  do -- the powder goes only after the leave worked; it is taken from the selected quick slot
+    local g = game({unsupported = {"dungeons.leave"}})
+    g.fake:set_quick(1, 175, 2)
+    g.fake:hold(SQ); g:tick(2); g.fake:release(SQ); g:tick(32); g.fake:hold(SQ); g:tick(2)
+    eq(g.fake:count(175), 2, "no dungeons.leave: nothing used up")
+    local g2 = game()
+    g2.fake:set_quick(1, 175, 2)
+    g2.fake:hold(SQ); g2:tick(2); g2.fake:release(SQ); g2:tick(32); g2.fake:hold(SQ); g2:tick(2)
+    eq(g2.fake:count(175), 1, "leave queued: one used")
+    eq(g2.st.removed_from, 1, "removed from the selected quick slot")
   end
 end

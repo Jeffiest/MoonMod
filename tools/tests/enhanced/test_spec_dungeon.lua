@@ -10,7 +10,7 @@
 --   fields (item_resist, gold_drop_chance), combat.register_player_formula (God Mode), items.attachment_give;
 --   E.chronicle2_owned(), E.pad.KEY[button], flags quest_hint_laura / quest_hint_cool, samba_progress / samba_done,
 --   mayor_sub / mayor_floor / mayor_ally, cheats_used; test_dungeon_support's world.get().walking (false = paused) and
---   player.state().action_no.
+--   player.state().motion.
 require("test_dungeon_support")
 local S = package.loaded.enh_dev_support
 
@@ -250,9 +250,11 @@ return function(T)
     g.st.chests = S.chests(ids)
     return g
   end
-  local function set_by_index(g)
+  -- keyed by 1-based position: the engine's chest numbers are 0-based slots (chests_get .chest), so index + 1
+  local function set_by_index(g, which)
     local t = {}
-    for _, c in ipairs((g.st.chests_set or {}).chests or {}) do t[c.index] = c end
+    local set = which and (g.st.sets or {})[which] or (not which and (g.st.sets or {}).front) or {}
+    for _, c in ipairs(set.chests or {}) do t[c.index + 1] = c end
     return t
   end
   local function c2(g) g.E.chronicle2_owned = function() return true end end
@@ -353,22 +355,29 @@ return function(T)
     eq(R3.count(100), 0, "CustomChests.cs:447 ...and no reroll roll is drawn")
   end)
 
+  -- A floor whose front chests are the usual ones and whose back chests (chests_get{back_floor=true}) are back_ids.
+  local function back_game(d, f, back_ids, holes)
+    local g = chest_game(d, f, {233, 234, 200})
+    g.st.back_chests = S.chests(back_ids, holes)
+    return g
+  end
+
   case("back floor chests", function()
     local nb = #CC.BackfloorItems
     eq(nb, 52, "CustomChests.cs:39 back-floor item table has 52 entries")
-    local g = chest_game(0, 2, {200, 201, 202, 203, 204, 205, 206, 207})
+    local g = back_game(0, 2, {200, 201, 202, 203, 204, 205, 206, 207})
     c2(g)
     local R = rng(g.E, {[1000] = {0}, [nb] = {51, 0}, [100] = {79}})
-    gen(g, 0, 2, true)
-    local set = g.st.chests_set or {}
+    gen(g, 0, 2)
+    local set = g.st.sets.back or {}
     eq(set.back_floor, true, "CustomChests.cs:495 back-floor chests are written")
     eq(#(set.chests or {}), 7, "CustomChests.cs:499 seven back-floor chests")
-    eq((set_by_index(g)[1] or {}).item, CC.BackfloorItems[1], "CustomChests.cs:512-518 back floor rerolls Powerup Powder (79 < 80) even with Chronicle 2")
-    local g2 = chest_game(0, 9, {200})
+    eq((set_by_index(g, "back")[1] or {}).item, CC.BackfloorItems[1], "CustomChests.cs:512-518 back floor rerolls Powerup Powder (79 < 80) even with Chronicle 2")
+    local g2 = back_game(0, 9, {200})
     rng(g2.E, {[1000] = {999}}, 1e9)
-    gen(g2, 0, 9, true)
-    eq((set_by_index(g2)[1] or {}).item, last(CC.dbcSecondHalfWeapons), "CustomChests.cs:542-543 back-floor weapon chests use the floor's weapon table")
-    eq((set_by_index(g2)[1] or {}).large, true, "CustomChests.cs:547 back-floor weapon chest is big")
+    gen(g2, 0, 9)
+    eq((set_by_index(g2, "back")[1] or {}).item, last(CC.dbcSecondHalfWeapons), "CustomChests.cs:542-543 back-floor weapon chests use the floor's weapon table")
+    eq((set_by_index(g2, "back")[1] or {}).large, true, "CustomChests.cs:547 back-floor weapon chest is big")
   end)
 
   case("mimic chests", function()
@@ -378,10 +387,10 @@ return function(T)
     local c = set_by_index(g)
     check(c[3] == nil, "CustomChests.cs:438 a chest holding id <= 40 is a mimic and is left alone")
     eq(c[4] and c[4].large, false, "CustomChests.cs:438-440 front floor: the mimic draws no size roll (the next chest gets the first one)")
-    local g2 = chest_game(0, 2, {30, 200})
+    local g2 = back_game(0, 2, {30, 200})
     rng(g2.E, {[1000] = {999, 0}})
-    gen(g2, 0, 2, true)
-    local b = set_by_index(g2)
+    gen(g2, 0, 2)
+    local b = set_by_index(g2, "back")
     check(b[1] == nil, "CustomChests.cs:505 back-floor mimic left alone")
     eq(b[2] and b[2].large, false, "CustomChests.cs:501-503 back floor draws Next(1000) BEFORE the mimic check, so the mimic uses up 999")
   end)
@@ -408,14 +417,13 @@ return function(T)
     local function quest(d, f, flag, roll, back_rolls)
       local g = chest_game(d, f, {233, 234, 200})
       g.E.set_flag(flag, 1)
-      rng(g.E, {[100] = {roll}, [1000] = {0}})
+      g.st.back_chests = S.chests({200, 201, 202})
+      local r1000 = {0}
+      for _, v in ipairs(back_rolls) do r1000[#r1000 + 1] = v end     -- the front chest's size roll, then the back floor's
+      rng(g.E, {[100] = {roll}, [1000] = r1000}, 0)
       gen(g, d, f)
-      g.st.chests = S.chests({200, 201, 202})
-      g.st.chests_set = nil
-      rng(g.E, {[1000] = back_rolls, [100] = {roll}}, 0)
-      gen(g, d, f, true)
       local out = {}
-      for i = 1, 3 do out[i] = (set_by_index(g)[i] or {}).item end
+      for i = 1, 3 do out[i] = (set_by_index(g, "back")[i] or {}).item end
       return out
     end
     local o = quest(0, 2, "quest_hint_laura", 67, {999, 0, 0})
@@ -561,14 +569,14 @@ return function(T)
     for _, a in ipairs({3, 26}) do
       local g2, SQ2 = item_game()
       g2.fake:set_quick(1, 175, 1)
-      g2.st.action_no = a
+      g2.st.motion = a
       g2.fake:hold(SQ2); g2:tick(3); g2.fake:release(SQ2); g2:tick(2)
       eq(count_text(g2, "Are you sure"), 0, "Dungeon.cs:1083 animation " .. a .. " is not idle/run/walk/combat idle: no prompt")
     end
     for _, a in ipairs({0, 1, 2, 18}) do
       local g3, SQ3 = item_game()
       g3.fake:set_quick(1, 175, 1)
-      g3.st.action_no = a
+      g3.st.motion = a
       g3.fake:hold(SQ3); g3:tick(3); g3.fake:release(SQ3); g3:tick(2)
       eq(count_text(g3, "Are you sure"), 1, "Dungeon.cs:1083 animation " .. a .. " allows the prompt")
     end
@@ -596,16 +604,13 @@ return function(T)
     eq(g.st.left, nil, "Repair Powder never leaves")
   end)
 
-  case("menu escape uses an active Escape Powder", function()
+  -- Dungeon.cs:1188-1241 (menu Escape Powder consumption, RS-35) is NOT ported: the engine has no native-escape event and its own
+  -- item removal already falls through bag -> quick slots (menu_draw.cpp:2882-2892); see plan/GAPS.md. The port must not double-spend.
+  case("menu escape is not handled by the mod", function()
     local g = item_game()
-    g.fake:set_quick(2, 175, 2); g.fake:set_quick(3, 175, 5)
+    g.fake:set_quick(2, 175, 2)
     g:emit("game.item_used", {item_no = 175, native = true}); g:tick(3)
-    eq(g.fake.s.quick[2].count, 1, "Dungeon.cs:1206-1224 no bag powder: the first active slot holding 175 loses one")
-    eq(g.fake.s.quick[3].count, 5, "Dungeon.cs:1217 later slots untouched")
-    local g2 = item_game()
-    g2.fake:set_quick(1, 175, 2); g2.fake:give_bag(175, 1)
-    g2:emit("game.item_used", {item_no = 175, native = true}); g2:tick(3)
-    eq(g2.fake.s.quick[1].count, 2, "Dungeon.cs:1202-1204 a bag Escape Powder exists: the active ones are kept")
+    eq(g.fake.s.quick[2].count, 2, "Dungeon.cs:1206 (RS-35) left to the engine's own removal: the mod does not remove a second powder")
   end)
 
   -- =================================================================================================================
@@ -648,11 +653,11 @@ return function(T)
     local f = samba(258, "toan", 5)
     eq(count_text(f, "Samba's quest"), 0, "Dungeon.cs:848 only Moon Sea floor index 6")
     local t, tm = samba(258)
-    t.st.action_no = 26; t:tick(60)
+    t.st.motion = 26; t:tick(60)
     local cb = box(t, "Samba's quest has been cancelled.\nRe-enter in order to activate it.")
     check(cb ~= nil, "Dungeon.cs:955-958 a throw (animation 26) cancels")
     eq(cb and cb.ms, 4000, "Dungeon.cs:958 4000 ms")
-    t.st.action_no = 0
+    t.st.motion = 0
     t.fake:kill_monster(tm[1]); t.fake:kill_monster(tm[2]); t:tick(20)
     eq(t.E.flag("samba_done"), nil, "Dungeon.cs:953,959 a cancelled quest does not complete")
   end)
@@ -682,9 +687,9 @@ return function(T)
     local f = mayor(3, "ruby", 11)
     eq(count_text(f, "Mayor's quest"), 0, "Dungeon.cs:862 floor equal to the flag itself: nothing")
     local t, tm = mayor(3, "ruby")
-    t.st.action_no = 27; t:tick(60)
+    t.st.motion = 27; t:tick(60)
     check(box(t, "Mayor's quest has been cancelled.\nRe-enter in order to re-attempt it.") ~= nil, "Dungeon.cs:1020-1023 throw (27) cancels")
-    t.st.action_no = 0
+    t.st.motion = 0
     t.fake:kill_monster(tm); t:tick(20)
     eq(t.E.flag("mayor_sub"), 1, "Dungeon.cs:1018 cancelled: flag stays 1")
   end)
