@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "gundorada.enhanced",
+  "name": "Dark Cloud Enhanced",
+  "version": "0.1.0",
+  "author": "Gundorada Workshop (Enhanced Mod); MoonFactory port by Jeffiest",
+  "description": "Dark Cloud Enhanced Mod v1.0.1 by Gundorada Workshop, ported one for one to MoonFactory: allies in town with new dialogue, side quests, champion enemies, new chest loot and shop slots, weapon rebalance and new weapon abilities, active Escape/Repair Powders, cheat codes and more. Some parts need a recent engine; they switch off on older ones.",
+  "framework_api": 1,
+  "games": [
+    "chronicle"
+  ],
+  "entry": "main.lua",
+  "permissions": [
+    "storage.read",
+    "storage.write",
+    "game.read",
+    "game.write",
+    "content.register",
+    "scripts.override"
+  ],
+  "settings": [
+    {
+      "id": "fov",
+      "name": "Enable Increased FOV",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "no_beep",
+      "name": "Disable Low Weapon HP Beeping Sounds",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "no_battle_music",
+      "name": "Disable Battle Music",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "no_attack_voices",
+      "name": "Disable Character Attack Sounds",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "mute_music",
+      "name": "Mute all music (updates after changing area)",
+      "type": "boolean",
+      "default": false
+    }
+  ],
+  "coop": "host_only"
+}

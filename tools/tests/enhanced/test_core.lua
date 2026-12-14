@@ -1,0 +1,331 @@
+-- Tests of tools/enhanced/src/core.lua: timers, E.has / E.call, the feature registry, per-slot state, popups.
+-- Loads core.lua alone (core_only), so no feature interferes.
+return function(T)
+  local check, eq = T.check, T.eq
+
+  -- E.ms ---------------------------------------------------------------------------------------------------------------
+  do
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    eq(E.ms(1000), 60, "E.ms: a second is 60 ticks")
+    eq(E.ms(500), 30, "E.ms: half a second is 30 ticks")
+    eq(E.ms(1), 1, "E.ms never goes below one tick")
+  end
+
+  -- Timers -------------------------------------------------------------------------------------------------------------
+  do
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local fired = {}
+    E.after(3, function() fired[#fired + 1] = "after3@" .. E.frame end)
+    E.every(5, function() fired[#fired + 1] = "every5@" .. E.frame end)
+    g:tick(2)
+    eq(#fired, 0, "no timer fires before it is due")
+    g:tick(1)
+    eq(fired[1], "after3@3", "E.after fires on its frame")
+    g:tick(20)
+    local after_count, every = 0, {}
+    for _, f in ipairs(fired) do
+      if f:find("^after3") then after_count = after_count + 1 else every[#every + 1] = f end
+    end
+    eq(after_count, 1, "E.after fires once")
+    T.deep_eq(every, {"every5@5", "every5@10", "every5@15", "every5@20"}, "E.every repeats every 5 frames")
+  end
+
+  do -- E.every can be cancelled, E.after chains, game.tick's frame number drives the clock
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local n = 0
+    local t = E.every(2, function() n = n + 1 end)
+    g:tick(6)
+    eq(n, 3, "an every-2 timer ran three times in six frames")
+    E.cancel(t)
+    g:tick(10)
+    T.known(n == 3, "a cancelled E.every timer does not run again (core.lua runs it once more: E.cancel must stop t.fn, not only the repeat)")
+
+    local order = {}
+    E.after(1, function() order[#order + 1] = "a"; E.after(2, function() order[#order + 1] = "b" end) end)
+    g:tick(1)
+    T.deep_eq(order, {"a"}, "a chained E.after waits its own delay")
+    g:tick(1)
+    T.deep_eq(order, {"a"}, "...one frame is not enough")
+    g:tick(1)
+    T.deep_eq(order, {"a", "b"}, "...two frames are")
+  end
+
+  do
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local hit = false
+    E.after(10, function() hit = true end)
+    g:emit("game.tick", {frame = 100})
+    eq(E.frame, 100, "E.frame follows the frame number game.tick carries")
+    check(hit, "a timer due before that frame fires when the clock jumps")
+    g:emit("game.tick", {})
+    eq(E.frame, 101, "a game.tick with no frame counts on by one")
+  end
+
+  do -- one timer failing does not stop the others, and is logged
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local ran = false
+    E.after(1, function() error("boom") end)
+    E.after(1, function() ran = true end)
+    g:tick(1)
+    check(ran, "a timer after a failing timer still runs")
+    check(#g.fake:logs_matching("timer: .*boom") == 1, "the failing timer is logged as an error once")
+    eq(g.fake:error_logs()[1].level, "error", "logged at error level")
+    check(g.fake:error_logs()[1].message:find("^%[enhanced%]") ~= nil, "log lines carry the [enhanced] prefix")
+    g:tick(5)
+    eq(#g.fake:error_logs(), 1, "a one-shot timer is dropped after it fails (no repeat)")
+  end
+
+  do -- E.after returns the timer so a caller can cancel it
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local t = E.after(5, function() end)
+    T.known(t ~= nil, "E.after returns its timer (so one-shot timers can be cancelled; core.lua returns nothing)")
+  end
+
+  -- Event handlers -----------------------------------------------------------------------------------------------------
+  do
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local seen = {}
+    E.on("game.scene.entered", function(ev) seen[#seen + 1] = "one:" .. ev.scene_id end)
+    E.on("game.scene.entered", function() error("bad handler") end)
+    E.on("game.scene.entered", function(ev) seen[#seen + 1] = "three:" .. ev.scene_id end)
+    g.fake:enter_dungeon(1, 2)
+    T.deep_eq(seen, {"one:dungeon", "three:dungeon"}, "every handler of an event runs, in order, past one that errors")
+    check(#g.fake:logs_matching("game.scene.entered: .*bad handler") == 1, "a failing handler is logged with its event name")
+    eq(#g.fake.s.callbacks["game.scene.entered"], 1, "E.on subscribes to the engine once per event name")
+    local got
+    E.on("custom.event", function(ev) got = ev end)
+    g:emit("custom.event", nil)
+    T.deep_eq(got, {}, "a nil payload reaches handlers as an empty table")
+  end
+
+  -- E.has / E.call -----------------------------------------------------------------------------------------------------
+  do
+    local g = T.new_game({core_only = true, supports = {"ui.message_box"}})
+    local E = g.E
+    check(E.has("economy.get"), "E.has: an op the fake implements is supported")
+    check(not E.has("georama.river_set"), "E.has: an op the engine does not bind is not")
+    check(E.has("ui.message_box"), "E.has: an op listed in opts.supports is supported")
+    check(not E.has("ui.message_box.nope"), "E.has: an unknown path is not")
+
+    local a, err = E.call("georama.river_set", {})
+    check(a == nil and err.code == "unsupported", "E.call of a missing op returns nil, {code = 'unsupported'}")
+    a, err = E.call("economy.add", {amount = 5})
+    eq(a and a.amount, 1005, "E.call passes arguments and returns the op's result")
+    a, err = E.call("economy.add", {amount = 0})
+    check(a == nil and err.code == "invalid_argument", "E.call returns the op's own refusal")
+    a, err = E.call("economy.add", {amount = 1, bogus = true})
+    check(a == nil and err.code == "invalid_argument", "the fake (like the engine) refuses an unknown field")
+    a, err = E.call("save.set", "k", {1, 2})
+    check(a == true, "E.call passes several positional arguments (save.set(key, value))")
+
+    g.fake:define_op("test.explode", function() error("kaput") end)
+    a, err = E.call("test.explode")
+    check(a == nil and err.code == "failed" and err.message:find("kaput"), "an op that raises becomes nil, {code = 'failed'}")
+    a, err = E.call("economy")
+    check(a == nil and err.code == "unsupported", "a path that names a domain, not an op, is unsupported")
+  end
+
+  do -- E.has caches per path
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    check(not E.has("late.op"), "late.op is not there yet")
+    g.fake:define_op("late.op", function() return true end)
+    check(not E.has("late.op"), "E.has remembers its first answer for a path")
+  end
+
+  do -- the fake itself: opts.unsupported / fail_ops
+    local g = T.new_game({core_only = true, unsupported = {"economy.get"}, fail_ops = {["economy.add"] = true}})
+    local E = g.E
+    check(not E.has("economy.get"), "opts.unsupported turns an op off for supports()")
+    local a, err = E.call("economy.get")
+    check(a == nil and err.code == "unsupported", "...and for calls")
+    a, err = E.call("economy.add", {amount = 1})
+    check(a == nil and err.code == "failed", "opts.fail_ops makes an op fail while it stays supported")
+  end
+
+  -- Settings, rng, log -------------------------------------------------------------------------------------------------
+  do
+    local g = T.new_game({core_only = true, settings = {pace = 7, on = false}, allow_undeclared = true})
+    local E = g.E
+    eq(E.setting("pace", 1), 7, "E.setting reads a setting")
+    eq(E.setting("on", true), false, "E.setting keeps a false value (does not fall back)")
+    eq(E.setting("missing", "dflt"), "dflt", "E.setting falls back for a setting nobody declared")
+    T.raises(function() T.new_game({core_only = true, settings = {not_in_mod_json = 1}}) end, "the fake refuses an override of a setting mod.json does not declare")
+
+    for _ = 1, 200 do
+      local v = E.rng.next(5)
+      if v < 0 or v > 4 then check(false, "rng.next(5) stays in 0..4: " .. v) end
+      local w = E.rng.next(3, 6)
+      if w < 3 or w > 5 then check(false, "rng.next(3, 6) stays in 3..5: " .. w) end
+    end
+    eq(E.rng.next(4, 4), 4, "rng.next(a, a) returns a")
+    eq(E.rng.next(9, 2), 9, "rng.next(a, b) with b <= a returns a")
+  end
+
+  -- Feature registry ---------------------------------------------------------------------------------------------------
+  do
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local ran = {}
+    E.feature("plain", function() ran.plain = true end)
+    E.feature("needs_ok", {"economy.get", "party.list"}, function() ran.needs_ok = true end)
+    E.feature("needs_missing", {"economy.get", "georama.river_set", "dungeons.nonesuch"}, function() ran.needs_missing = true end)
+    E.feature("setup_error", function() error("cannot start") end)
+    E.feature("after_error", function() ran.after_error = true end)
+    E.start()
+    check(ran.plain, "a feature with no needs starts (two-argument E.feature)")
+    check(ran.needs_ok, "a feature whose needs are all supported starts")
+    check(not ran.needs_missing, "a feature with a missing op in `needs` is skipped")
+    local warn = g.fake:logs_matching("needs_missing is off")
+    eq(#warn, 1, "the skipped feature is logged once")
+    eq(warn[1] and warn[1].level, "warn", "...at warn level")
+    check(warn[1] and warn[1].message:find("georama.river_set", 1, true) and warn[1].message:find("dungeons.nonesuch", 1, true)
+          and not warn[1].message:find("economy.get", 1, true), "the log names exactly the missing ops")
+    check(#g.fake:logs_matching("setup_error failed to start: .*cannot start") == 1, "a feature whose setup raises is logged as an error")
+    check(ran.after_error, "features after a failing one still start")
+    eq(#E.features, 5, "all five features are registered")
+  end
+
+  do -- E.start hands the feature the E table
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local arg1
+    E.feature("x", function(e) arg1 = e end)
+    E.start()
+    check(arg1 == E, "setup(E) receives the core table")
+  end
+
+  -- Per-slot state: write through when game.save.written is not supported -----------------------------------------------
+  do
+    local g = T.new_game({core_only = true})
+    local E = g.E
+    local fake = g.fake
+    check(not E.has("game.save.written"), "without the save events E.has('game.save.written') is false")
+    eq(E.flag("quest", "none"), "none", "E.flag returns the default for an unset flag")
+    E.set_flag("quest", "started")
+    T.deep_eq(fake:slot_data("slot:1:7"), {flags = {quest = "started"}, v = 1}, "set_flag writes the slot's state through at once, under slot:<id>:<generation>")
+    eq(E.flag("quest"), "started", "E.flag reads it back")
+    E.set_flag("done", false)
+    eq(E.flag("done", true), false, "a false flag is kept, not replaced by the default")
+    E.set_flag("deep", {n = 1})
+    E.state.flags.deep.n = 2
+    eq(fake:slot_data("slot:1:7").flags.deep.n, 1, "the committed copy is not aliased to the live state (the engine stores by value)")
+
+    -- a fresh E over the same fake world reads what was written
+    g.E = nil
+    local g2 = T.new_game({core_only = true})
+    g2.fake.s.save = fake.s.save
+    eq(g2.E.flag("quest"), "started", "a new run of the mod reads the slot's saved flags")
+
+    -- going to the title forgets the live state
+    fake:to_title()
+    eq(E.state, nil, "entering the title scene drops the live state")
+  end
+
+  do -- another slot, another record
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    E.set_flag("a", 1)
+    fake:to_title(); fake:load_save(2, 9)
+    eq(E.flag("a", "unset"), "unset", "slot 2 starts with fresh flags")
+    E.set_flag("b", 2)
+    check(fake:slot_data("slot:2:9") ~= nil and fake:slot_data("slot:2:9").flags.a == nil, "slot 2's record holds only its own flags")
+    eq(fake:slot_data("slot:1:7").flags.b, nil, "slot 1's record is untouched")
+    fake:to_title(); fake:load_save(1, 7)
+    eq(E.flag("a"), 1, "going back to slot 1 restores its flags")
+    fake:to_title(); fake:load_save(1, 8)
+    eq(E.flag("a", "unset"), "unset", "the same slot number with a new generation (deleted and reused) is a different record")
+  end
+
+  do -- no slot at all (a new game before its first save)
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    fake:to_title(); fake:load_save(nil)
+    E.set_flag("x", 1)
+    check(fake:slot_data("slot:none") ~= nil, "with no numbered slot the state is kept under slot:none")
+  end
+
+  do -- the hazard of write-through with no title transition between saves
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    E.set_flag("only_in_slot_1", true)
+    fake:load_save(2, 9)                       -- the player loads slot 2 from the menu; nothing tells the mod
+    E.set_flag("other", 1)
+    T.known(fake:slot_data("slot:2:9") == nil or fake:slot_data("slot:2:9").flags.only_in_slot_1 == nil,
+            "write-through: slot 1's flags are not written into slot 2's record when a load does not pass through the title (commit_state re-derives the key from the current slot but keeps the old state; core.lua should reload when slot_key() ~= E.state_key)")
+  end
+
+  -- Per-slot state: commit on save when the save events are supported -------------------------------------------------
+  do
+    local g = T.new_game({core_only = true, supports = {"game.save.written", "game.save.loaded"}})
+    local E, fake = g.E, g.fake
+    check(E.has("game.save.written"), "with the save events E.has says so")
+    E.set_flag("seen_intro", true)
+    eq(fake:slot_data("slot:1:7"), nil, "set_flag does not write to the save data before the game saves")
+    eq(E.flag("seen_intro"), true, "...but the live state has it")
+    fake:save()
+    eq(fake:slot_data("slot:1:7").flags.seen_intro, true, "the game's save commits the live state")
+    E.set_flag("seen_intro", false); E.set_flag("later", 1)
+    fake:load_save(1, 7)                       -- reload the same slot without saving: back to what was saved
+    eq(E.flag("seen_intro"), true, "loading a save puts the flags back to the saved values")
+    eq(E.flag("later", "unset"), "unset", "...and drops what was not saved")
+    fake:load_save(2, 3)
+    eq(E.flag("seen_intro", "unset"), "unset", "loading another slot reads that slot's record")
+    E.set_flag("two", true); fake:save()
+    check(fake:slot_data("slot:2:3") ~= nil and fake:slot_data("slot:2:3").flags.two == true, "a save in slot 2 commits to slot 2's key")
+    eq(fake:slot_data("slot:1:7").flags.two, nil, "...and not to slot 1's")
+    eq(fake.s.save_writes, 2, "only the two saves wrote to the save data")
+  end
+
+  do -- a save before any flag was set writes nothing
+    local g = T.new_game({core_only = true, supports = {"game.save.written", "game.save.loaded"}})
+    g.fake:save()
+    eq(g.fake.s.save_writes, nil, "saving with no live state writes nothing")
+  end
+
+  -- Popups -------------------------------------------------------------------------------------------------------------
+  do -- no message box in the engine: a notice with the colour escapes stripped
+    local g = T.new_game({core_only = true})
+    local E, fake = g.E, g.fake
+    check(not E.has("ui.message_box"), "this engine has no ui.message_box")
+    E.popup("^WYou found ^Y3 Gilda^W!\nNice ^Rwork^O.")
+    eq(fake:last_notice(), "You found 3 Gilda! Nice work.", "popup falls back to a notice: ^W-style escapes stripped, newline made a space")
+    eq(#fake:notices(), 1, "exactly one notice")
+    E.popup("^B^G^O^R^Y^Wplain")
+    eq(fake:last_notice(), "plain", "all six escapes (W Y B G O R) are stripped")
+    E.popup("^Xkeep unknown ^escape")
+    eq(fake:last_notice(), "^Xkeep unknown ^escape", "an escape outside the six is left as it is")
+    eq(fake.s.notices[#fake.s.notices].duration_frames, 240, "the notice uses the engine's default duration")
+  end
+
+  do -- a message box in the engine: used instead of the notice
+    local g = T.new_game({core_only = true, supports = {"ui.message_box"}})
+    local E, fake = g.E, g.fake
+    E.popup("^YHello^W there")
+    eq(#fake:boxes(), 1, "popup uses ui.message_box when the engine has it")
+    eq(fake:boxes()[1].text, "^YHello^W there", "...with the colour escapes kept for the game's own window")
+    eq(fake:boxes()[1].ms, 3000, "...for three seconds by default")
+    eq(#fake:notices(), 0, "...and shows no notice")
+    E.popup("quick", 1500)
+    eq(fake:boxes()[2].ms, 1500, "an explicit duration is passed on")
+  end
+
+  do -- the message box refuses: fall back to the notice
+    local g = T.new_game({core_only = true, supports = {"ui.message_box"}, fail_ops = {["ui.message_box"] = true}})
+    g.E.popup("^RFallback^W text")
+    eq(g.fake:last_notice(), "Fallback text", "a failing ui.message_box falls back to a notice")
+  end
+
+  do -- long popup text against ui.notify's 200-byte limit
+    local g = T.new_game({core_only = true})
+    g.E.popup(string.rep("word ", 60))
+    T.known(g.fake:last_notice() ~= nil, "a popup longer than ui.notify's 200 bytes still shows something (core.lua passes it whole, the engine refuses, nothing is shown; truncate to 200 bytes in the fallback)")
+  end
+end
