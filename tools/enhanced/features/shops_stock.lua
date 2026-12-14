@@ -39,7 +39,7 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
   local eyeball_on = false
   local applied_once = false   -- the stored/first stock has been written for the loaded save
   local warned_set = false
-  local in_game = true         -- false only between a title scene entry and the next scene (no stock at the title)
+  local in_game = nil          -- nil: no scene seen yet (a mid-session enable: in game). false at the title and at the start-up screens (scene "other" before a game)
 
   local function contains(list, item)
     for _, v in ipairs(list) do if v == item then return true end end
@@ -139,7 +139,7 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
   end
 
   local function check()
-    if not in_game then return end                     -- at the title nothing is stocked (a new game has no slot id yet)
+    if in_game == false then return end                     -- at the title nothing is stocked (a new game has no slot id yet)
     local w = E.call("world.get")
     local have_day = type(w) == "table" and type(w.day) == "number"
     local day = have_day and math.floor(w.day) or nil
@@ -170,7 +170,10 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
     E.on("game.save.loaded", function() forget(); check() end)
   end
   E.on("game.scene.entered", function(ev)
-    if ev.scene_id == "title" then in_game = false; forget() else in_game = true; check() end
+    if ev.scene_id == "title" then in_game = false; forget()
+    elseif ev.scene_id == "other" then
+      if not (E.in_game and E.in_game()) then in_game = false end
+    else in_game = true; check() end
   end)
 
   E.shops = {numbers = SHOP_NO, reroll = reroll, apply = apply}

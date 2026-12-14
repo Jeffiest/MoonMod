@@ -87,12 +87,20 @@ E.on("game.dungeon.resumed", function(ev)
 end)
 
 -- Seed E.floor from world.get() when the party is on a floor that no event announced (resume, hot reload, mod switched on mid-floor).
-local function seed()
-  if E.floor.in_dungeon then return end
+-- Fixed (event / boss) floors publish nothing (game.dungeon.generated comes only from the random-floor builder), so when E.floor
+-- is stale, i.e. world.get names another dungeon or floor, that is a new floor.
+local function seed(only_if_unset)
   local w = E.world and E.world() or E.call("world.get")
-  if w and w.context == "dungeon" and w.dungeon_id ~= nil and w.floor_id ~= nil then
-    set(w.dungeon_id, w.floor_id, w.back_floor == true, "resumed")
+  if not (w and w.context == "dungeon" and w.dungeon_id ~= nil and w.floor_id ~= nil) then return end
+  if E.floor.in_dungeon then
+    if only_if_unset then return end
+    if E.floor.dungeon ~= w.dungeon_id or E.floor.floor ~= w.floor_id then
+      prebuilt = nil
+      set(w.dungeon_id, w.floor_id, false, "new_floor")
+    end
+    return
   end
+  set(w.dungeon_id, w.floor_id, w.back_floor == true, "resumed")
 end
 
 E.on("game.scene.entered", function(ev)
@@ -106,12 +114,13 @@ E.on("game.scene.entered", function(ev)
 end)
 
 E.feature("dungeon_floor", function()
-  E.after(1, seed)
+  E.after(1, function() seed(true) end)
   -- The real entry to / exit from the back floor (GAME_TASK_URA_SWAP) is only visible in world.get().back_floor.
   E.every(E.ms(250), function()
     if not E.floor.in_dungeon then return end
     local w = E.world and E.world() or E.call("world.get")
-    if not w or w.context ~= "dungeon" or w.back_floor == nil then return end
+    if not w or w.context ~= "dungeon" then return end
+    if w.back_floor == nil then return end
     local back = w.back_floor == true
     if back ~= E.floor.back_floor then
       E.floor.back_floor = back

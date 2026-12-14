@@ -142,22 +142,30 @@ function S.new_game(T, opts)
     end
     return {back_floor = st.on_back and true or false, chests = st.chests}
   end)
-  fake:define_op("dungeons.chests_set", function(a) rec("chests_set", a); st.chests_set = a; st.sets = st.sets or {}; st.sets[a.back_floor and "back" or "front"] = a; return {changed = true} end)
-  fake:define_op("dungeons.clown_rewards_set", function(a) rec("clown", a); st.clown = a; return {changed = true} end)
-  fake:define_op("dungeons.deepest_floor_set", function(a) rec("deepest", a); return {changed = true} end)
-  fake:define_op("dungeons.fountain_heal_set", function(a) rec("fountain", a); st.fountain = a.enabled; return {changed = true} end)
-  fake:define_op("dungeons.leave", function() rec("leave", {}); st.left = (st.left or 0) + 1; return {queued = true} end)
-  fake:define_op("player.tuning_set", function(a) rec("tuning", a); st.tuning = a; return {tuning = a} end)
-  fake:define_op("combat.register_player_formula", function(a) rec("formula", a); st.formula = a; return {id = a.id} end)
-  fake:define_op("items.attachment_give", function(a) rec("attachment", a); return {added = true} end)
-  fake:define_op("items.definition_set", function(a) rec("itemdef", a); return {changed = true} end)
-  fake:define_op("game.constants_set", function(a) rec("constants", a); st.constants = a; return {changed = true} end)
-  fake:define_op("game.return_to_title", function() st.title = (st.title or 0) + 1; return {queued = true} end)
-  fake:define_op("render.fov_scale_set", function(a) rec("fov", a); st.fov = a.scale; return {} end)
-  fake:define_op("render.fov_scale_clear", function() st.fov = nil; return {} end)
-  fake:define_op("audio.se_mute_set", function(a) rec("mute", a); st.mute = a; return {} end)
-  fake:define_op("audio.se_mute_clear", function() st.mute = nil; return {} end)
-  fake:define_op("audio.bgm_stop", function() st.bgm_stops = (st.bgm_stops or 0) + 1; return {} end)
+  -- the shared strict stubs (engine_stubs.lua) with recorders in the shapes the tests read; ops the test lists as unsupported stay out
+  local want = {"dungeons.chests_set", "dungeons.clown_rewards_set", "dungeons.deepest_floor_set", "dungeons.fountain_heal_set", "dungeons.leave",
+                "player.tuning_set", "combat.register_player_formula", "items.attachment_give", "items.definition_set", "game.constants_set",
+                "game.return_to_title", "render.fov_scale_set", "render.fov_scale_clear", "audio.se_mute_set", "audio.se_mute_clear", "audio.bgm_stop"}
+  local paths = {}
+  for _, p in ipairs(want) do if not no[p] then paths[#paths + 1] = p end end
+  fake:engine_ops(paths, {
+    ["dungeons.chests_set"] = function(a) rec("chests_set", a); st.chests_set = a; st.sets = st.sets or {}; st.sets[a.back_floor and "back" or "front"] = a end,
+    ["dungeons.clown_rewards_set"] = function(a) rec("clown", a); st.clown = a end,
+    ["dungeons.deepest_floor_set"] = function(a) rec("deepest", a) end,
+    ["dungeons.fountain_heal_set"] = function(a) rec("fountain", a); st.fountain = a.enabled end,
+    ["dungeons.leave"] = function() rec("leave", {}); st.left = (st.left or 0) + 1 end,
+    ["player.tuning_set"] = function(a) rec("tuning", a); st.tuning = a end,
+    ["combat.register_player_formula"] = function(a) rec("formula", a); st.formula = a end,
+    ["items.attachment_give"] = function(a) rec("attachment", a) end,
+    ["items.definition_set"] = function(a) rec("itemdef", a) end,
+    ["game.constants_set"] = function(a) rec("constants", a); st.constants = a end,
+    ["game.return_to_title"] = function() st.title = (st.title or 0) + 1 end,
+    ["render.fov_scale_set"] = function(a) rec("fov", a); st.fov = a.scale end,
+    ["render.fov_scale_clear"] = function() st.fov = nil end,
+    ["audio.se_mute_set"] = function(a) rec("mute", a); st.mute = a end,
+    ["audio.se_mute_clear"] = function() st.mute = nil end,
+    ["audio.bgm_stop"] = function() st.bgm_stops = (st.bgm_stops or 0) + 1 end,
+  })
   -- entities.set_stats with the E11 fields: strip them, remember them, pass the rest to the fake.
   local base_stats = fake.game.entities.set_stats
   st.e11 = {}

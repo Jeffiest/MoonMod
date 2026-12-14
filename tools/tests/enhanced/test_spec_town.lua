@@ -26,13 +26,14 @@ return function(T)
                           supports = {"game.npc.talk", "game.npc.option", "game.fish.caught", "game.party.town_menu_select", "game.save.loaded", "game.save.written"}})
     local f = g.fake
     g.over, g.options, g.rules, g.menu_rules, g.clock = {}, {}, {}, {}, {}
-    f:define_op("characters.talk_override", function(a) g.over[#g.over + 1] = a; return {applied = true} end)
-    f:define_op("characters.talk_option_add", function(a) g.options[#g.options + 1] = a; return {added = true} end)
-    f:define_op("party.town_menu_rule_set", function(a) g.menu_rules[#g.menu_rules + 1] = a; return {ok = true} end)
-    f:define_op("party.town_ally_rules_set", function(a) g.rules[#g.rules + 1] = a; return {ok = true} end)
-    f:define_op("world.clock_areas_set", function(a) g.clock[#g.clock + 1] = a; return {ok = true} end)
-    f:define_op("scripts.override", function() return {ok = true} end)
-    f:define_op("items.storage", function() return {items = {}, weapons = {}} end)
+    f:engine_ops({"characters.talk_override", "characters.talk_option_add", "party.town_menu_rule_set", "party.town_ally_rules_set",
+                  "world.clock_areas_set", "scripts.override", "items.storage"}, {
+      ["characters.talk_override"] = function(a) g.over[#g.over + 1] = a end,
+      ["characters.talk_option_add"] = function(a) g.options[#g.options + 1] = a end,
+      ["party.town_menu_rule_set"] = function(a) g.menu_rules[#g.menu_rules + 1] = a end,
+      ["party.town_ally_rules_set"] = function(a) g.rules[#g.rules + 1] = a end,
+      ["world.clock_areas_set"] = function(a) g.clock[#g.clock + 1] = a end,
+    })
     f:define_op("dungeons.list", function() local t = {}; for i = 0, 6 do t[#t + 1] = {native_id = i, deepest_floor_reached = i < 4 and 3 or -1} end; return t end)
     if o.before then o.before(g) end
     g.mod.on_load()

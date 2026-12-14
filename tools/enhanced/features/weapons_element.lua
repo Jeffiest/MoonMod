@@ -77,6 +77,7 @@ E.feature("weapons_element", {"weapons.element_set", "input.bind", "input.consum
     lock_until = E.frame + E.ms(1100)   -- Dayuppy.cs Thread.Sleep(1100)
   end
   E.on("game.tick", function()
+    if E.scene == "title" or E.scene == "town" then return end            -- no element swap there: no two consume calls per tick
     local u = E.call("input.consume", {id = "elem_up"})
     local d = E.call("input.consume", {id = "elem_down"})
     if u and u.pressed then try("up") elseif d and d.pressed then try("down") end

@@ -48,7 +48,7 @@ end
 
 E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_set"}, function()
   local pending = nil          -- {dungeon, floor, tries, entity, id, ...}
-  local warned_e11 = false
+  local warned_e11, warned_anger = false, false
 
   -- The 15 enemy slots as Enhanced sees them: slot -> monster record (dormant ones included), and the count of normal enemies.
   local function slots()
@@ -70,11 +70,18 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
       reward_exp = math.min(32767, exp * C.abs_mult), reward_money = gold * C.gold_mult, drop_item = item})
     if not r then return false end
     if E.call("entities.scale_set", {entity = e, scale = C.scale_size}) then E.enemy_scales[e] = C.scale_size end
-    local x = E.call("entities.set_stats", {entity = e, item_resist = C.item_resist_percent,
-      gold_drop_chance = C.drop_chance, anger_frames = C.stamina_timer * 65536})
+    -- Two calls: the engine refuses a whole call when one field is out of range, so a refused anger must not take the
+    -- resistance and the drop chance with it. anger_frames is the engine's per-frame timer (0..36000); Enhanced's 79 * 65536 is
+    -- "angry for good", which 36000 frames (10 minutes) stands in for.
+    local x, xe = E.call("entities.set_stats", {entity = e, item_resist = C.item_resist_percent, gold_drop_chance = C.drop_chance})
     if not x and not warned_e11 then
       warned_e11 = true
-      E.log("warn", "champion: this engine lacks the E11 enemy fields (item_resist, gold_drop_chance, anger_frames)")
+      E.log("warn", "champion: item_resist / gold_drop_chance refused: " .. tostring(xe and xe.message))
+    end
+    local y, ye = E.call("entities.set_stats", {entity = e, anger_frames = C.anger_frames_max})
+    if not y and not warned_anger then
+      warned_anger = true
+      E.log("warn", "champion: anger_frames refused: " .. tostring(ye and ye.message))
     end
     return true
   end
@@ -83,7 +90,7 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
   local function spawn(by, dungeon, floor)
     if E.rng.next(C.spawn_roll.range) > C.spawn_roll.value then return nil end        -- rnd.Next(100) <= 30
     local n, m
-    for _ = 1, 100000 do
+    for _ = 1, 1000 do
       n = E.rng.next(15)
       m = by[n]
       if m and m.native_model_id and m.native_model_id > 0 and not in_set(C.flying_enemy_ids, m.native_model_id) then break end

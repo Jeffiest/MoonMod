@@ -20,9 +20,10 @@ E.feature("TQ-22", {"characters.talk_override", "characters.talk_option_add", "g
   -- conditional that reverts by itself (PNACH 265-266); the HP cap bytes stay once written (TownCharacter.cs:125-127).
   -- Values: see plan/GAPS.md (retail numbers to confirm in the engine).
   local MAYOR_CAPS = {max_hp_cap = 250, thirst_cap = 110, defense_cap = 99}
-  local RETAIL_CAPS = {max_hp_cap = 200, thirst_cap = 100, defense_cap = 99}
+  -- Phase 0 gives the caps back with player.caps_clear (no arguments): the engine's retail caps are per character (max HP
+  -- 170/140/170/140/180/160, Gourd thirst 90), so there is no single set of retail numbers to send.
   local function apply_caps()
-    E.call("player.caps_set", Q.get("mayor_phase") ~= 0 and MAYOR_CAPS or RETAIL_CAPS)
+    if Q.get("mayor_phase") ~= 0 then E.call("player.caps_set", MAYOR_CAPS) else E.call("player.caps_clear") end
   end
   if Q.get("mayor_phase") ~= 0 then apply_caps() end   -- nothing to undo at startup
   Q.on_state_loaded(apply_caps)                   -- a load can bring any phase: raised or retail caps

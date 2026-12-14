@@ -18,7 +18,7 @@ E.feature("options", function()
   local function apply()
     local fov = opt("fov")
     if E.has("render.fov_scale_set") then
-      if fov then E.call("render.fov_scale_set", {scale = 0.875}) else E.call("render.fov_scale_clear", {}) end
+      if fov then E.call("render.fov_scale_set", {scale = 0.875}) else E.call("render.fov_scale_clear") end
     end
     if E.has("audio.se_mute_set") then
       local groups = {}

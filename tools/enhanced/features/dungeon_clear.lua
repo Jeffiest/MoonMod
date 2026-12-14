@@ -34,6 +34,7 @@ end)
 E.feature("floor_select_leave", {"dungeons.selection", "input.state"}, function()
   local circle_down = false
   E.every(1, function()
+    if E.scene == "title" or E.scene == "town" then circle_down = false; return end     -- the floor menu is a dungeon-mode screen
     local s = E.call("dungeons.selection")
     if not s then circle_down = false; return end
     if not E.pad.down("Circle") then                             -- one read first: Circle up is the common case

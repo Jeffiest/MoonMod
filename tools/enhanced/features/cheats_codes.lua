@@ -17,11 +17,13 @@ local CODES = {
 }
 E.cheat_codes = CODES
 
--- CheatCodes.cs:310-342 InitializeBD: the 32 bytes of the Broken Dagger attachment record, as E5's stats (ENGINE_OPS E5):
--- bytes 9/11/13/15 = 3 are the four base stats, bytes 16..31 = 99 are the 16 slayer values, bytes 4..5 (226, 54) = 14050 the ABS.
-local BROKEN_DAGGER = {attack = 3, endurance = 3, speed = 3, magic = 3, abs = 14050,
-                       slayers = {99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}}
-E.broken_dagger_stats = BROKEN_DAGGER
+-- CheatCodes.cs:310-342 InitializeBD: the 32 raw bytes of the Broken Dagger attachment record (items.attachment_give accepts `bytes`),
+-- which the engine lays over ATTACH_LIST (itemdata.hpp): item_no 90, sphere_weapon_no 1, sphere_flags 14050 (226, 54), sphere_level 0,
+-- four s16 stats with the 3 in the HIGH byte (768 each), five elements 99, ten slayers 99, and the last byte. The id is written by
+-- the engine from `id`. attachmentValues[0..31] in order:
+local BROKEN_DAGGER = {90, 0, 1, 0, 226, 54, 0, 0, 0, 3, 0, 3, 0, 3, 0, 3,
+                       99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}
+E.broken_dagger_bytes = BROKEN_DAGGER
 
 local P_ = E.data.popups
 
@@ -50,7 +52,10 @@ E.feature("cheats_codes", {"input.state", "world.get"}, function()
   end
   local function broken_dagger()                                -- :203-208
     say(P_.cheat_broken_dagger)
-    if E.has("items.attachment_give") then E.call("items.attachment_give", {id = 90, stats = BROKEN_DAGGER}) end
+    if E.has("items.attachment_give") then
+      local r, err = E.call("items.attachment_give", {id = 90, bytes = BROKEN_DAGGER})
+      if not r then E.log("warn", "Broken Dagger: items.attachment_give refused: " .. tostring(err and err.message)) end
+    end
   end
   local function powerup_powders()                              -- :210-218
     say(P_.cheat_powerup_powders_10)

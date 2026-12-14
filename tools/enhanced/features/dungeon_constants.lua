@@ -9,7 +9,15 @@
 E.constants = E.constants or {}
 function E.set_constants(tbl)
   for k, v in pairs(tbl) do E.constants[k] = v end
-  return E.call("game.constants_set", E.constants)
+  local r, err = E.call("game.constants_set", E.constants)
+  if r == nil then
+    E.log("warn", "game.constants_set refused: " .. tostring(err and err.message))
+  elseif type(r.ignored) == "table" and #r.ignored > 0 and not E.constants_ignored_logged then
+    -- keys the engine does not bind (fog_gate_frames, fog_gate_step, ungaga_throw_rate in the items branch): RS-30 / RS-31 do nothing
+    E.constants_ignored_logged = true
+    E.log("info", "game.constants_set ignored: " .. table.concat(r.ignored, ", "))
+  end
+  return r, err
 end
 
 E.feature("game_constants", {"game.constants_set"}, function()

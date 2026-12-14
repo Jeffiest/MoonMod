@@ -118,17 +118,31 @@ E.feature("weapons_lamb", {"game.constants_set"}, function(E)
   E.set_constants({lamb_wolf_threshold = v, lamb_human_threshold = v})
 end)
 
--- Weapon prices. Enhanced: Shop.cs:67-81 (newBuyPrices / newSellPrices from 0x20291E40). shops.set_price takes 0..32767
--- (s16 price list), so values above are clamped; they were ushorts upstream.
+-- Weapon prices. Enhanced: Shop.cs:67-81 (newBuyPrices / newSellPrices from 0x20291E40; ushorts upstream). shops.set_price takes
+-- 0..65535 in the engine that also has player.weapon_runtime_set (the items branch), 0..32767 (s16 price list) in the shipped one,
+-- so values above the limit are clamped there. Every call's result is checked; a failed price is retried on later scenes (a
+-- first pass with no save loaded fails), a few times, like shops_prices.
 E.feature("weapons_prices", {"shops.set_price"}, function(E)
-  for _, p in ipairs(E.data.weapon_prices) do
-    local buy, sell = p.buy, p.sell
-    if buy > 32767 or sell > 32767 then
-      E.log("warn", ("weapons_prices: %s price clamped to 32767 (engine limit)"):format(p.name))
-      buy, sell = math.min(buy, 32767), math.min(sell, 32767)
+  local limit = E.has("player.weapon_runtime_set") and 65535 or 32767
+  local todo, attempts, warned = {}, 0, false
+  for _, p in ipairs(E.data.weapon_prices) do todo[#todo + 1] = p end
+  local function pass()
+    attempts = attempts + 1
+    local left = {}
+    for _, p in ipairs(todo) do
+      local buy, sell = p.buy, p.sell
+      if buy > limit or sell > limit then
+        if not warned then E.log("warn", ("weapons_prices: %s price clamped to %d (engine limit)"):format(p.name, limit)) end
+        warned = true
+        buy, sell = math.min(buy, limit), math.min(sell, limit)
+      end
+      if not E.call("shops.set_price", {item_id = p.id, buy_price = buy, sell_price = sell}) then left[#left + 1] = p end
     end
-    E.call("shops.set_price", {item_id = p.id, buy_price = buy, sell_price = sell})
+    todo = left
+    if #left > 0 and attempts >= 5 then E.log("warn", "weapons_prices: " .. #left .. " weapon prices not set") end
   end
+  pass()
+  E.on("game.scene.entered", function() if #todo > 0 and attempts < 5 then pass() end end)
 end)
 
 -- PW-19: every 1 s re-roll the special effect bytes of 10 weapons. Enhanced: Weapons.cs:3571-3788 (outer roll Next(100)
@@ -287,6 +301,8 @@ E.feature("weapons_zeus", {"weapons.definition_set"}, function(E)
     return true
   end
   local function check(baseline_only)
+    -- Between a load at the title and the first scene the save data is already the new save's: never a level-up.
+    if E.in_game and not E.in_game() then return end
     local d = defn(SOZ)
     for _, inst in ipairs(d and d.instances or {}) do
       local k = inst.character .. ":" .. inst.slot
@@ -302,6 +318,9 @@ E.feature("weapons_zeus", {"weapons.definition_set"}, function(E)
   -- Another save (or the title) must never count as a level-up (Dungeon.cs compares only inside the level-up menus):
   -- the starting levels are read right at the load, not at the first poll.
   W.on_state_loaded(function() last = {}; apply(); check(true) end)
-  E.on("game.scene.entered", function(ev) if ev.scene_id ~= "title" then apply(); check(false) end end)
+  E.on("game.scene.entered", function(ev)
+    if ev.scene_id == "title" then last = {}                 -- per-save: the levels of the game just left
+    elseif ev.scene_id ~= "other" then apply(); check(false) end
+  end)
   E.every(E.ms(1000), function() check(false) end)
 end)

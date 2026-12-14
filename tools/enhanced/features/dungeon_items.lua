@@ -59,7 +59,7 @@ E.feature("active_powders", {"items.quick_slots", "player.state"}, function()
     if E.pad.mask() ~= E.pad.BTN.Square then square_active = false; return end      -- buttonInputs == Square (Dungeon.cs:1075)
     local st = E.call("player.state")
     if not (st and st.active and IDLE_MOTIONS[st.motion]) then return end
-    local esc, rep = slot_of(ESCAPE), slot_of(REPAIR)
+    local esc, rep = E.has("dungeons.leave") and slot_of(ESCAPE), slot_of(REPAIR)   -- no leave op: no prompt that does nothing
     if esc then
       if not square_active then
         if not confirm then
@@ -79,7 +79,8 @@ E.feature("active_powders", {"items.quick_slots", "player.state"}, function()
         local pl = E.call("player.get")
         local w = pl and pl.weapon
         if w and w.durability and w.durability_max and w.durability < w.durability_max then
-          E.call("weapons.durability_set", {id = w.item_no, durability = w.durability_max, character = pl.character, slot = w.slot})
+          -- the powder is spent only when the repair worked
+          if not E.call("weapons.durability_set", {id = w.item_no, durability = w.durability_max, character = pl.character, slot = w.slot}) then return end
           local p = E.data.popups.repair_powder_used
           E.popup(p.text, p.ms)
           use_one(REPAIR, rep)

@@ -173,11 +173,11 @@ E.feature("TQ-19", {"characters.talk_override", "characters.talk_option_add", "g
     end
   end)
 
-  -- TQ-20 Sam's reward: the fish become visible at the Queens Sea (applied again after each load).
+  -- TQ-20 Sam's reward: the fish become visible at the Queens Sea. Sent on every state load with the flag's value, so a save
+  -- without it (or a new game) after one with it hides them again. Not at setup: the flag read there is the last slot used.
   local function apply_visible()
-    if Q.get("sam_special") == 1 then E.call("fishing.visible_set", {area = 19, visible = true}) end
+    E.call("fishing.visible_set", {area = 19, visible = Q.get("sam_special") == 1})
   end
-  apply_visible()
   Q.on_state_loaded(apply_visible)
 
   -- Mardan Eins / Twei / Arise Mardan equipped by Toan: fishing points of the fish x2 / x3 / x5 except Mardan (5) and Baron (17).

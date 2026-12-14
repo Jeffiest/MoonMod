@@ -140,7 +140,7 @@ local function only_fields(a, allowed, op)
   return true
 end
 
-local function is_int(v) return type(v) == "number" and v == math.floor(v) and v == v and math.abs(v) < 2 ^ 53 end
+local function is_int(v) return math.type(v) == "integer" end
 
 -- Item/weapon ids: a number or "chronicle:item:N" / "chronicle:weapon:N" (ReadItemNumber / ReadWeaponNumber).
 local function parse_no(v, kind)
@@ -686,7 +686,7 @@ function F.new(opts)
     for _, k in ipairs({"buy", "sell"}) do
       local v = a[k .. "_price"]
       if v ~= nil then
-        if not is_int(v) or v < 0 or v > 32767 then return invalid(k .. "_price must be an integer from 0 to 32767") end
+        if not is_int(v) or v < 0 or v > (opts.price_max or 65535) then return invalid(k .. "_price must be an integer from 0 to 32767") end
         p[k] = v
       end
     end
@@ -996,11 +996,11 @@ function F.new(opts)
   end)
   define("entities.scale_set", function(a)
     if type(a) ~= "table" or a.entity == nil or a.scale == nil then
-      return invalid("expected {entity = generation_checked_handle, scale = multiplier from 0.5 to 3.0}")
+      return invalid("expected {entity = generation_checked_handle, scale = multiplier from 0.05 to 3.0}")
     end
     if not only_fields(a, {entity = true, scale = true}, "entities.scale_set") then return invalid("entities.scale_set accepts only entity and scale") end
     if not read_handle(a.entity) then return invalid("entity must be a generation-checked Chronicle monster handle") end
-    if type(a.scale) ~= "number" or a.scale ~= a.scale or a.scale < 0.5 or a.scale > 3.0 then return invalid("scale must be a finite multiplier from 0.5 to 3.0") end
+    if type(a.scale) ~= "number" or a.scale ~= a.scale or a.scale < 0.05 or a.scale > 3.0 then return invalid("scale must be a finite multiplier from 0.05 to 3.0") end
     if S.context ~= "dungeon" then return failed("entities.scale_set requires an active Chronicle dungeon") end
     local m = monster_by_handle(a.entity)
     if not m then return failed("the entity handle is stale because its monster slot was reused") end
@@ -1206,6 +1206,7 @@ function F.new(opts)
   function fake:set_hp(id, hp) S.chars[id].hp = hp end
   function fake:set_char(id, fields) for k, v in pairs(fields) do S.chars[id][k] = v end end   -- test setup: defense, max_water, max_hp ...
 
+  require("engine_stubs").attach(fake, {price_max = opts.price_max or 65535})
   if opts.install ~= false then fake:install() end
   return fake
 end

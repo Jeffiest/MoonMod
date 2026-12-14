@@ -22,13 +22,22 @@ return function(T)
     g.storage = {items = {}, attachments = {}, weapons = {}}
     g.bag_attachments = o.bag_attachments or {}
     g.floors = o.floors or {[0] = 3, 1, 1, 1, 1, 1, -1}
-    define("characters.talk_override", function(a) g.over[#g.over + 1] = a; return {applied = true} end)
-    define("characters.talk_option_add", function(a) g.options[#g.options + 1] = a; return {added = true} end)
-    define("fishing.points_add", function(a) g.points[#g.points + 1] = a.amount; return {added = a.amount} end)
-    define("fishing.points_multiplier_set", function(a) g.mult[#g.mult + 1] = a; return {set = true} end)
-    define("fishing.visible_set", function(a) g.visible[#g.visible + 1] = a; return {set = true} end)
-    define("player.caps_set", function(a) g.caps[#g.caps + 1] = a; return {set = true} end)
-    define("dungeons.limit_zone_set", function(a) g.zones[#g.zones + 1] = a; return {set = true} end)
+    -- the shared strict stubs (engine_stubs.lua), with recorders in the shapes the tests read
+    local paths = {}
+    for _, p in ipairs({"characters.talk_override", "characters.talk_option_add", "fishing.points_add", "fishing.points_multiplier_set",
+                        "fishing.visible_set", "player.caps_set", "player.caps_clear", "dungeons.limit_zone_set"}) do
+      if not without[p] then paths[#paths + 1] = p end
+    end
+    f:engine_ops(paths, {
+      ["characters.talk_override"] = function(a) g.over[#g.over + 1] = a end,
+      ["characters.talk_option_add"] = function(a) g.options[#g.options + 1] = a end,
+      ["fishing.points_add"] = function(a) g.points[#g.points + 1] = a.amount end,
+      ["fishing.points_multiplier_set"] = function(a) g.mult[#g.mult + 1] = a end,
+      ["fishing.visible_set"] = function(a) g.visible[#g.visible + 1] = a end,
+      ["player.caps_set"] = function(a) g.caps[#g.caps + 1] = a end,
+      ["player.caps_clear"] = function() g.caps[#g.caps + 1] = "clear" end,
+      ["dungeons.limit_zone_set"] = function(a) g.zones[#g.zones + 1] = a end,
+    })
     define("items.attachments_bag", function()
       local out = {}
       for i, id in ipairs(g.bag_attachments) do out[i] = {slot = i, id = "chronicle:item:" .. id, item_no = id} end
@@ -376,19 +385,46 @@ return function(T)
     g.option(g, 23, 0)
     eq(g:last(), g.E.data.quest_text.ledan.boss_not_found, "ledan: a registered extra character does not make six")
   end
-  do -- V4: the option is added per menu through the menu selector
+  do -- V4 / N-4: one rule per area through the engine's menus = {...} names; nothing is added to a whole area
     local g = world()
-    local menus = {}
-    for _, o in ipairs(g.options) do menus[o.area .. ":" .. tostring(o.menu)] = true end
-    for _, k in ipairs({"0:outside", "0:interior", "3:outside", "23:yd_shop", "23:yd_storage"}) do check(menus[k], "option menu " .. k) end
+    local by = {}
+    for _, o in ipairs(g.options) do by[o.area] = o end
+    for _, a in ipairs({0, 1, 2, 3}) do
+      check(by[a] and by[a].menus and by[a].except_menus, "option area " .. a .. ": a menus rule with except_menus")
+    end
+    T.deep_eq(by[0].menus, {"outside", "interior", "shop"}, "option area 0 menus")
+    T.deep_eq(by[0].except_menus, {"storage"}, "option area 0 keeps storage keepers out")
+    T.deep_eq(by[23].menus, {"shop", "storage"}, "Yellow Drops: shop and storage menus")
+    eq(by[0].menu, nil, "no `menu` string (the engine refuses it)")
+    local X = g.fake.engine
+    eq(#X.talk_options, 5, "the engine holds one rule per area and label")
+    local S = require("engine_stubs")
+    local lab = g.E.quests.OPTION_LABEL
+    T.deep_eq(S.options_for(X, 0, 12592, {"outside", "plain"}), {lab}, "outside menu gets the option")
+    T.deep_eq(S.options_for(X, 0, 12592, {"interior", "plain"}), {lab}, "interior greeting menu gets it")
+    T.deep_eq(S.options_for(X, 0, 12592, {"interior", "storage"}), {}, "storage keepers do not")
+    T.deep_eq(S.options_for(X, 23, 1, {"outside", "storage"}), {lab}, "Yellow Drops storage menu does")
+    T.deep_eq(S.options_for(X, 23, 1, {"outside", "plain"}), {}, "Yellow Drops plain talk does not")
+    -- a refused call logs once and adds nothing anywhere (no whole-area fallback)
     local g2 = T.new_game({no_load = true, supports = SUPPORTS, items = ITEMS})
     local calls = {}
-    g2.fake:define_op("characters.talk_override", function() return {} end)
-    g2.fake:define_op("characters.talk_option_add", function(a) calls[#calls + 1] = a; if a.menu then return nil, {code = "invalid"} end; return {added = true} end)
+    g2.fake:engine_ops({"characters.talk_override"})
+    g2.fake:define_op("characters.talk_option_add", function(a) calls[#calls + 1] = a; return nil, {code = "invalid_argument", message = "no"} end)
     g2.mod.on_load()
-    local plain = {}
-    for _, c in ipairs(calls) do if not c.menu then plain[c.area] = true end end
-    check(plain[0] and plain[23], "option: an engine without the menu selector gets the plain per-area option")
+    for _, c in ipairs(calls) do check(c.menus ~= nil, "a refused option is never retried without menus") end
+    check(#g2.fake:logs_matching("talk_option_add refused") >= 1, "the refusal is logged")
+  end
+  do -- N-3: an override is sticky in the engine; the Lua sends once = true
+    local g = world()
+    g:talk(0, 12592, "xiao")
+    check(g.over[#g.over].once == true, "ally line is a once override")
+    eq(g.fake.engine.shown, g:last(), "the ally hears it")
+    g:talk(0, 12592, "toan")
+    eq(g.fake.engine.shown, nil, "Toan talks to the same villager: the game's own greeting, not the ally's line")
+    g.option(g, 0, 12592)
+    check(g.fake.engine.shown ~= nil, "the sidequest reply is shown")
+    g:talk(0, 12592, "toan")
+    eq(g.fake.engine.shown, nil, "and does not become that villager's greeting afterwards")
   end
 
   -- TQ-18 monster quests ------------------------------------------------------------------------------------------------
@@ -679,8 +715,8 @@ return function(T)
     eq(g:last(), Y.phase0.genie_beaten, "mayor: Genie beaten when game_cleared is the boolean true")
     local n = #g.caps
     g.fake:install(); g.fake:emit("game.save.loaded", {})
-    T.deep_eq(g.caps[#g.caps], {max_hp_cap = 200, thirst_cap = 100, defense_cap = 99}, "mayor: phase 0 on load restores the retail caps")
-    check(#g.caps > n, "mayor: caps_set called on load")
+    eq(g.caps[#g.caps], "clear", "mayor: phase 0 on load gives the caps back with player.caps_clear (no made-up retail numbers)")
+    check(#g.caps > n, "mayor: caps_clear called on load")
     g.E.set_flag("mayor_phase", 1)
     g.fake:install(); g.fake:emit("game.save.loaded", {})
     T.deep_eq(g.caps[#g.caps], {max_hp_cap = 250, thirst_cap = 110, defense_cap = 99}, "mayor: phase 1 on load keeps the raised caps")

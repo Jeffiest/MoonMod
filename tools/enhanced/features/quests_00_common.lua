@@ -184,7 +184,7 @@ function Q.ensure_talk()
     for _, h in ipairs(Q.hooks) do
       local text = h.fn(e)
       if text then
-        E.call("characters.talk_override", {area = e.area, npc = npc, text = text})
+        E.call("characters.talk_override", {area = e.area, npc = npc, text = text, once = true})   -- sticky in the engine: this talk only
         return
       end
     end

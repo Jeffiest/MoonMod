@@ -62,7 +62,7 @@ do
     end
   end
   local function poll()
-    local w = E.call("world.get")
+    local w = E.world()
     if type(w) == "table" then update(type(w.map_no) == "number" and w.map_no or nil) end
   end
   function E.town.map_no() return last end

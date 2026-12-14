@@ -420,9 +420,9 @@ return function(T)
   end
 
   do -- Secret Armlet
-    local circles = {{index = 0, back_floor = false, effect = 7}, {index = 1, back_floor = false, effect = 2}}
+    local circles = {{index = 0, effect = 7, used = false}, {index = 1, effect = 2, used = false}}
     local g = setup({supports = {"dungeons.circles_get", "dungeons.circles_set"}, ops = function(g, W)
-      g.fake:define_op("dungeons.circles_get", function() return {circles = circles} end)
+      g.fake:define_op("dungeons.circles_get", function() return {back_floor = false, circles = circles} end)
       g.fake:define_op("dungeons.circles_set", function(a) for _, c in ipairs(a.circles) do circles[c.index + 1].effect = c.effect end; return {} end)
     end})
     g.E.rng.next = function(n) return n - 1 end

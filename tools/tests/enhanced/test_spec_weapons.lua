@@ -385,8 +385,8 @@ return function(T)
         for _, m in pairs(g.fake.s.monsters) do if g.fake:handle(m) == a.entity then m.hp = m.hp - a.amount end end
         return {applied = true}
       end)
-      g.fake:define_op("effects.damage_number", function() return {} end)
-      g.fake:define_op("entities.tint", function() return {} end)
+      g.fake:engine_ops({"effects.damage_number"})
+      g.fake:engine_ops({"entities.tint"})
     end})
     equip(g, "toan", 297)
     local sp = function(x, z, hp) return g.fake:spawn_monster({hp = hp or 200, max_hp = 200, position = {x = x, y = 0, z = z}}) end
@@ -468,7 +468,7 @@ return function(T)
     local function run(atk, mag, flashes)
       local g, W = setup({supports = {"combat.orb_damage_set"}, ops = function(g, W)
         W.defs[341].instances = {{character = "ruby", slot = 0, equipped = true, stats = {attack = atk, magic = mag}}}
-        g.fake:define_op("combat.orb_damage_set", function() return {} end)
+        g.fake:engine_ops({"combat.orb_damage_set"})
       end})
       equip(g, "ruby", 341, {attack = atk, magic = mag})
       for i = 1, flashes do g:emit("game.player.charge", {character = "ruby", level = i, flash = true}); g:tick(2) end
@@ -503,7 +503,7 @@ return function(T)
     for _, p in ipairs({{5, 3}, {6, 0}}) do
       local stops = {}
       local g = setup({supports = {"combat.status_add"}, ops = function(g)
-        g.fake:define_op("combat.status_add", function(a) stops[#stops + 1] = d(a); return {} end)
+        g.fake:engine_ops({"combat.status_add"}, {["combat.status_add"] = function(a) stops[#stops + 1] = d(a) end})
       end})
       equip(g, "ungaga", 357)
       local a = g.fake:spawn_monster({hp = 50})
@@ -523,7 +523,7 @@ return function(T)
     local function run(roll, effect)
       local stops = {}
       local g, W = setup({supports = {"combat.status_add"}, ops = function(g)
-        g.fake:define_op("combat.status_add", function(a) stops[#stops + 1] = d(a); return {} end)
+        g.fake:engine_ops({"combat.status_add"}, {["combat.status_add"] = function(a) stops[#stops + 1] = d(a) end})
       end})
       equip(g, "osmond", 373)
       local m = g.fake:spawn_monster({hp = 50})

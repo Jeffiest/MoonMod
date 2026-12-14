@@ -42,7 +42,7 @@ return function(T)
     eq(m.drop_item, 224, "35% roll: the dungeon's back-floor key (DBC 224)")
     local e = g.st.e11[g.fake:handle(m)]
     eq(e.item_resist, 10, "item resist 10 (MiniBoss.cs:22)"); eq(e.gold_drop_chance, 100, "drop chance 100 (MiniBoss.cs:24)")
-    eq(e.anger_frames, 79 * 65536, "anger timer: byte 79 at +0x12 (MiniBoss.cs:25, 106)")
+    eq(e.anger_frames, 36000, "anger timer: 79 * 65536 frames in Enhanced (MiniBoss.cs:25, 106), the engine's 36000-frame limit here")
     eq(ms[1].max_hp, 50, "other enemies untouched")
     eq(g.E.enemy_scales[g.fake:handle(m)], 1.5, "the scale is recorded in E.enemy_scales")
     eq(rolls(), 3, "three rolls")
@@ -165,7 +165,8 @@ return function(T)
     script(g.E, {0, 0, 35, 0, 0})
     build(g); g:tick(13)
     eq(ms[1].max_hp, 150, "HP still x3")
-    eq(#g.fake:logs_matching("lacks the E11"), 1, "one warning")
+    eq(#g.fake:logs_matching("item_resist / gold_drop_chance refused"), 1, "one warning for the resistance call")
+    eq(#g.fake:logs_matching("anger_frames refused"), 1, "one warning for the anger call")
   end
 
   do -- enemy values are bounded by the engine's limits

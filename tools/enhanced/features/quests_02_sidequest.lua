@@ -5,25 +5,26 @@
 E.feature("TQ-06", E.quests.NEEDS_OPTION, function(E)
   local Q = E.quests
   -- Which menus get the option (Dialogues.cs:1417-1433, TownCharacter.cs:526-575): the outside menus and the interior
-  -- "Hello. / Do you have any sidequests?" menus of the four towns, and Yellow Drops' shop and storage menus. The engine's menu
-  -- selector keeps it off the storage keepers' menus (Hag, Couscous, Basker, Enga) and drops it from shopkeepers while an ally walks.
-  local MENUS = {
-    {0, "outside"}, {0, "interior"}, {1, "outside"}, {1, "interior"}, {2, "outside"}, {2, "interior"}, {3, "outside"}, {3, "interior"},
-    {23, "yd_shop"}, {23, "yd_storage"},
+  -- "Hello. / Do you have any sidequests?" menus of the four towns, and Yellow Drops' shop and storage menus, but not the storage
+  -- keepers' menus (Hag, Couscous, Basker, Enga) in the towns. The engine (TOWN TalkOptionAdd) takes `menus` / `except_menus`
+  -- (kinds outside, interior, plain, shop, storage) and keeps ONE rule per (mod, area, label), so there is one call per area.
+  -- Not expressible: "not for shopkeepers while an ally walks" (only_while_toan is per rule, not per kind): shopkeepers keep the
+  -- option with an ally, which GAPS.md lists.
+  local RULES = {
+    {area = 0, menus = {"outside", "interior", "shop"}, except_menus = {"storage"}},
+    {area = 1, menus = {"outside", "interior", "shop"}, except_menus = {"storage"}},
+    {area = 2, menus = {"outside", "interior", "shop"}, except_menus = {"storage"}},
+    {area = 3, menus = {"outside", "interior", "shop"}, except_menus = {"storage"}},
+    {area = 23, menus = {"shop", "storage"}},
   }
   local added = {}
   local function add_options()
-    for _, m in ipairs(MENUS) do
-      local key = m[1] .. m[2]
-      if not added[key] then
-        local r = E.call("characters.talk_option_add", {area = m[1], label = Q.OPTION_LABEL, menu = m[2]})
-        if not r and not added.fallback then
-          -- an engine without the menu selector: one option per area, shown in every menu of it
-          added.fallback = true
-          Q.log_once("menu_selector", "TQ-06: characters.talk_option_add rejected the menu selector, adding the option to whole areas")
-        end
-        if not r and added.fallback then r = E.call("characters.talk_option_add", {area = m[1], label = Q.OPTION_LABEL}) end
-        if r then added[key] = true end
+    for _, rule in ipairs(RULES) do
+      if not added[rule.area] then
+        local r, err = E.call("characters.talk_option_add",
+          {area = rule.area, label = Q.OPTION_LABEL, menus = rule.menus, except_menus = rule.except_menus})
+        if r then added[rule.area] = true
+        else Q.log_once("option_" .. rule.area, "TQ-06: characters.talk_option_add refused for area " .. rule.area .. ": " .. tostring(err and err.message)) end
       end
     end
   end
@@ -55,6 +56,6 @@ E.feature("TQ-06", E.quests.NEEDS_OPTION, function(E)
     local handler = Q.sq[ev.area] and Q.sq[ev.area][npc]
     local text = handler and handler({area = ev.area, npc = npc})
     text = text or flavour(ev.area, npc) or E.data.town_text.default_sidequest_reply
-    E.call("characters.talk_override", {area = ev.area, npc = npc, text = text})
+    E.call("characters.talk_override", {area = ev.area, npc = npc, text = text, once = true})   -- sticky otherwise: it would become the greeting
   end)
 end)

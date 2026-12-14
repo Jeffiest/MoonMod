@@ -245,7 +245,7 @@ end)
 -- the game rolls back (a reward flag can outlive the reward item). That is the fallback until E24 is in the engine.
 --
 -- E.on_state_loaded(fn): fn(info) runs, pcall'd, each time the flags for a game are ready, with the world loaded:
---   on the first non-title scene of a game (info.reason "enter", or "new_game"), after a save is loaded (info.reason
+--   on the first town / dungeon / menu scene (scene "other" does not count before a game is entered) of a game (info.reason "enter", or "new_game"), after a save is loaded (info.reason
 --   "load"; at the next non-title scene if the load happened at the title), at a sandbox/visit session start
 --   ("session"), and on the first tick of a mid-session enable or hot reload ("enable"). info.key is E.state_key.
 -- Features put their "re-apply saved state" code here (stat caps, sea visibility, zones, item flags, shop day, Zeus
@@ -281,6 +281,10 @@ local function key_of(ev)
   end
   return read_key()
 end
+
+-- E.in_game(): a town or dungeon scene (or a mid-session enable that found a loaded game) has been entered since the title.
+-- The window between a load at the title and the first scene is NOT in game: the save data is already replaced there.
+function E.in_game() return st.in_game and not st.at_title end
 
 local function fresh_state() return {flags = {}, v = 1} end
 local function use(state, key, origin)
@@ -346,14 +350,19 @@ local function enter_game(from_title)
   fire(st.origin == "new_game" and "new_game" or (st.pending or "enter"))
 end
 
+E.scene = nil     -- id of the last scene entered (title / town / dungeon / menu / other); nil before the first
 E.on("game.scene.entered", function(ev)
   tick_cache = {}
+  E.scene = ev.scene_id
   if ev.scene_id == "title" then
     if st.session then return end
     E.state, E.state_key, st.origin, st.pending = nil, nil, nil, nil
     st.at_title, st.in_game = true, false
     return
   end
+  -- Scene "other" is the start-up screens (opening movie, language select), the dungeon loader and the ending save screen
+  -- (gameloop.cpp:1043-1058): no world exists yet, so it does not enter a game that has not been entered.
+  if ev.scene_id == "other" and not st.in_game then return end
   local from_title = st.at_title
   st.at_title = false
   if st.session then

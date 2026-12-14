@@ -247,7 +247,7 @@ end)
 -- the game rolls back (a reward flag can outlive the reward item). That is the fallback until E24 is in the engine.
 --
 -- E.on_state_loaded(fn): fn(info) runs, pcall'd, each time the flags for a game are ready, with the world loaded:
---   on the first non-title scene of a game (info.reason "enter", or "new_game"), after a save is loaded (info.reason
+--   on the first town / dungeon / menu scene (scene "other" does not count before a game is entered) of a game (info.reason "enter", or "new_game"), after a save is loaded (info.reason
 --   "load"; at the next non-title scene if the load happened at the title), at a sandbox/visit session start
 --   ("session"), and on the first tick of a mid-session enable or hot reload ("enable"). info.key is E.state_key.
 -- Features put their "re-apply saved state" code here (stat caps, sea visibility, zones, item flags, shop day, Zeus
@@ -283,6 +283,10 @@ local function key_of(ev)
   end
   return read_key()
 end
+
+-- E.in_game(): a town or dungeon scene (or a mid-session enable that found a loaded game) has been entered since the title.
+-- The window between a load at the title and the first scene is NOT in game: the save data is already replaced there.
+function E.in_game() return st.in_game and not st.at_title end
 
 local function fresh_state() return {flags = {}, v = 1} end
 local function use(state, key, origin)
@@ -348,14 +352,19 @@ local function enter_game(from_title)
   fire(st.origin == "new_game" and "new_game" or (st.pending or "enter"))
 end
 
+E.scene = nil     -- id of the last scene entered (title / town / dungeon / menu / other); nil before the first
 E.on("game.scene.entered", function(ev)
   tick_cache = {}
+  E.scene = ev.scene_id
   if ev.scene_id == "title" then
     if st.session then return end
     E.state, E.state_key, st.origin, st.pending = nil, nil, nil, nil
     st.at_title, st.in_game = true, false
     return
   end
+  -- Scene "other" is the start-up screens (opening movie, language select), the dungeon loader and the ending save screen
+  -- (gameloop.cpp:1043-1058): no world exists yet, so it does not enter a game that has not been entered.
+  if ev.scene_id == "other" and not st.in_game then return end
   local from_title = st.at_title
   st.at_title = false
   if st.session then
@@ -453,6 +462,7 @@ E.data.champion = {
   gold_mult = 3,                    -- MiniBoss.cs:23 enemyGoldMult (minGoldDrop = base * 3)
   drop_chance = 100,                -- MiniBoss.cs:24 enemyDropChance (0-100)
   stamina_timer = 79,               -- MiniBoss.cs:25 staminaTimer (byte written at stamina base + var_offset*n + 0x2)
+  anger_frames_max = 36000,         -- the engine's entities.set_stats anger_frames limit (frames); stands in for 79 * 65536 ("angry for good")
   stamina_write_offset = 0x2,       -- MiniBoss.cs:106
   -- Dungeon.cs:1243-1257 CheckMiniBossStamina
   stamina_floor = { if_below = 60, set_to = 60000 },  -- Dungeon.cs:1247-1249 (int read at base + 0x190*n)
@@ -3121,11 +3131,13 @@ local CODES = {
 }
 E.cheat_codes = CODES
 
--- CheatCodes.cs:310-342 InitializeBD: the 32 bytes of the Broken Dagger attachment record, as E5's stats (ENGINE_OPS E5):
--- bytes 9/11/13/15 = 3 are the four base stats, bytes 16..31 = 99 are the 16 slayer values, bytes 4..5 (226, 54) = 14050 the ABS.
-local BROKEN_DAGGER = {attack = 3, endurance = 3, speed = 3, magic = 3, abs = 14050,
-                       slayers = {99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}}
-E.broken_dagger_stats = BROKEN_DAGGER
+-- CheatCodes.cs:310-342 InitializeBD: the 32 raw bytes of the Broken Dagger attachment record (items.attachment_give accepts `bytes`),
+-- which the engine lays over ATTACH_LIST (itemdata.hpp): item_no 90, sphere_weapon_no 1, sphere_flags 14050 (226, 54), sphere_level 0,
+-- four s16 stats with the 3 in the HIGH byte (768 each), five elements 99, ten slayers 99, and the last byte. The id is written by
+-- the engine from `id`. attachmentValues[0..31] in order:
+local BROKEN_DAGGER = {90, 0, 1, 0, 226, 54, 0, 0, 0, 3, 0, 3, 0, 3, 0, 3,
+                       99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}
+E.broken_dagger_bytes = BROKEN_DAGGER
 
 local P_ = E.data.popups
 
@@ -3154,7 +3166,10 @@ E.feature("cheats_codes", {"input.state", "world.get"}, function()
   end
   local function broken_dagger()                                -- :203-208
     say(P_.cheat_broken_dagger)
-    if E.has("items.attachment_give") then E.call("items.attachment_give", {id = 90, stats = BROKEN_DAGGER}) end
+    if E.has("items.attachment_give") then
+      local r, err = E.call("items.attachment_give", {id = 90, bytes = BROKEN_DAGGER})
+      if not r then E.log("warn", "Broken Dagger: items.attachment_give refused: " .. tostring(err and err.message)) end
+    end
   end
   local function powerup_powders()                              -- :210-218
     say(P_.cheat_powerup_powders_10)
@@ -3307,12 +3322,20 @@ E.on("game.dungeon.resumed", function(ev)
 end)
 
 -- Seed E.floor from world.get() when the party is on a floor that no event announced (resume, hot reload, mod switched on mid-floor).
-local function seed()
-  if E.floor.in_dungeon then return end
+-- Fixed (event / boss) floors publish nothing (game.dungeon.generated comes only from the random-floor builder), so when E.floor
+-- is stale, i.e. world.get names another dungeon or floor, that is a new floor.
+local function seed(only_if_unset)
   local w = E.world and E.world() or E.call("world.get")
-  if w and w.context == "dungeon" and w.dungeon_id ~= nil and w.floor_id ~= nil then
-    set(w.dungeon_id, w.floor_id, w.back_floor == true, "resumed")
+  if not (w and w.context == "dungeon" and w.dungeon_id ~= nil and w.floor_id ~= nil) then return end
+  if E.floor.in_dungeon then
+    if only_if_unset then return end
+    if E.floor.dungeon ~= w.dungeon_id or E.floor.floor ~= w.floor_id then
+      prebuilt = nil
+      set(w.dungeon_id, w.floor_id, false, "new_floor")
+    end
+    return
   end
+  set(w.dungeon_id, w.floor_id, w.back_floor == true, "resumed")
 end
 
 E.on("game.scene.entered", function(ev)
@@ -3326,12 +3349,13 @@ E.on("game.scene.entered", function(ev)
 end)
 
 E.feature("dungeon_floor", function()
-  E.after(1, seed)
+  E.after(1, function() seed(true) end)
   -- The real entry to / exit from the back floor (GAME_TASK_URA_SWAP) is only visible in world.get().back_floor.
   E.every(E.ms(250), function()
     if not E.floor.in_dungeon then return end
     local w = E.world and E.world() or E.call("world.get")
-    if not w or w.context ~= "dungeon" or w.back_floor == nil then return end
+    if not w or w.context ~= "dungeon" then return end
+    if w.back_floor == nil then return end
     local back = w.back_floor == true
     if back ~= E.floor.back_floor then
       E.floor.back_floor = back
@@ -3547,7 +3571,7 @@ end
 
 E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_set"}, function()
   local pending = nil          -- {dungeon, floor, tries, entity, id, ...}
-  local warned_e11 = false
+  local warned_e11, warned_anger = false, false
 
   -- The 15 enemy slots as Enhanced sees them: slot -> monster record (dormant ones included), and the count of normal enemies.
   local function slots()
@@ -3569,11 +3593,18 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
       reward_exp = math.min(32767, exp * C.abs_mult), reward_money = gold * C.gold_mult, drop_item = item})
     if not r then return false end
     if E.call("entities.scale_set", {entity = e, scale = C.scale_size}) then E.enemy_scales[e] = C.scale_size end
-    local x = E.call("entities.set_stats", {entity = e, item_resist = C.item_resist_percent,
-      gold_drop_chance = C.drop_chance, anger_frames = C.stamina_timer * 65536})
+    -- Two calls: the engine refuses a whole call when one field is out of range, so a refused anger must not take the
+    -- resistance and the drop chance with it. anger_frames is the engine's per-frame timer (0..36000); Enhanced's 79 * 65536 is
+    -- "angry for good", which 36000 frames (10 minutes) stands in for.
+    local x, xe = E.call("entities.set_stats", {entity = e, item_resist = C.item_resist_percent, gold_drop_chance = C.drop_chance})
     if not x and not warned_e11 then
       warned_e11 = true
-      E.log("warn", "champion: this engine lacks the E11 enemy fields (item_resist, gold_drop_chance, anger_frames)")
+      E.log("warn", "champion: item_resist / gold_drop_chance refused: " .. tostring(xe and xe.message))
+    end
+    local y, ye = E.call("entities.set_stats", {entity = e, anger_frames = C.anger_frames_max})
+    if not y and not warned_anger then
+      warned_anger = true
+      E.log("warn", "champion: anger_frames refused: " .. tostring(ye and ye.message))
     end
     return true
   end
@@ -3582,7 +3613,7 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
   local function spawn(by, dungeon, floor)
     if E.rng.next(C.spawn_roll.range) > C.spawn_roll.value then return nil end        -- rnd.Next(100) <= 30
     local n, m
-    for _ = 1, 100000 do
+    for _ = 1, 1000 do
       n = E.rng.next(15)
       m = by[n]
       if m and m.native_model_id and m.native_model_id > 0 and not in_set(C.flying_enemy_ids, m.native_model_id) then break end
@@ -3917,6 +3948,7 @@ end)
 E.feature("floor_select_leave", {"dungeons.selection", "input.state"}, function()
   local circle_down = false
   E.every(1, function()
+    if E.scene == "title" or E.scene == "town" then circle_down = false; return end     -- the floor menu is a dungeon-mode screen
     local s = E.call("dungeons.selection")
     if not s then circle_down = false; return end
     if not E.pad.down("Circle") then                             -- one read first: Circle up is the common case
@@ -3947,7 +3979,15 @@ do
 E.constants = E.constants or {}
 function E.set_constants(tbl)
   for k, v in pairs(tbl) do E.constants[k] = v end
-  return E.call("game.constants_set", E.constants)
+  local r, err = E.call("game.constants_set", E.constants)
+  if r == nil then
+    E.log("warn", "game.constants_set refused: " .. tostring(err and err.message))
+  elseif type(r.ignored) == "table" and #r.ignored > 0 and not E.constants_ignored_logged then
+    -- keys the engine does not bind (fog_gate_frames, fog_gate_step, ungaga_throw_rate in the items branch): RS-30 / RS-31 do nothing
+    E.constants_ignored_logged = true
+    E.log("info", "game.constants_set ignored: " .. table.concat(r.ignored, ", "))
+  end
+  return r, err
 end
 
 E.feature("game_constants", {"game.constants_set"}, function()
@@ -4023,7 +4063,7 @@ E.feature("active_powders", {"items.quick_slots", "player.state"}, function()
     if E.pad.mask() ~= E.pad.BTN.Square then square_active = false; return end      -- buttonInputs == Square (Dungeon.cs:1075)
     local st = E.call("player.state")
     if not (st and st.active and IDLE_MOTIONS[st.motion]) then return end
-    local esc, rep = slot_of(ESCAPE), slot_of(REPAIR)
+    local esc, rep = E.has("dungeons.leave") and slot_of(ESCAPE), slot_of(REPAIR)   -- no leave op: no prompt that does nothing
     if esc then
       if not square_active then
         if not confirm then
@@ -4043,7 +4083,8 @@ E.feature("active_powders", {"items.quick_slots", "player.state"}, function()
         local pl = E.call("player.get")
         local w = pl and pl.weapon
         if w and w.durability and w.durability_max and w.durability < w.durability_max then
-          E.call("weapons.durability_set", {id = w.item_no, durability = w.durability_max, character = pl.character, slot = w.slot})
+          -- the powder is spent only when the repair worked
+          if not E.call("weapons.durability_set", {id = w.item_no, durability = w.durability_max, character = pl.character, slot = w.slot}) then return end
           local p = E.data.popups.repair_powder_used
           E.popup(p.text, p.ms)
           use_one(REPAIR, rep)
@@ -4079,7 +4120,7 @@ E.feature("options", function()
   local function apply()
     local fov = opt("fov")
     if E.has("render.fov_scale_set") then
-      if fov then E.call("render.fov_scale_set", {scale = 0.875}) else E.call("render.fov_scale_clear", {}) end
+      if fov then E.call("render.fov_scale_set", {scale = 0.875}) else E.call("render.fov_scale_clear") end
     end
     if E.has("audio.se_mute_set") then
       local groups = {}
@@ -4292,7 +4333,7 @@ function Q.ensure_talk()
     for _, h in ipairs(Q.hooks) do
       local text = h.fn(e)
       if text then
-        E.call("characters.talk_override", {area = e.area, npc = npc, text = text})
+        E.call("characters.talk_override", {area = e.area, npc = npc, text = text, once = true})   -- sticky in the engine: this talk only
         return
       end
     end
@@ -4374,25 +4415,26 @@ do
 E.feature("TQ-06", E.quests.NEEDS_OPTION, function(E)
   local Q = E.quests
   -- Which menus get the option (Dialogues.cs:1417-1433, TownCharacter.cs:526-575): the outside menus and the interior
-  -- "Hello. / Do you have any sidequests?" menus of the four towns, and Yellow Drops' shop and storage menus. The engine's menu
-  -- selector keeps it off the storage keepers' menus (Hag, Couscous, Basker, Enga) and drops it from shopkeepers while an ally walks.
-  local MENUS = {
-    {0, "outside"}, {0, "interior"}, {1, "outside"}, {1, "interior"}, {2, "outside"}, {2, "interior"}, {3, "outside"}, {3, "interior"},
-    {23, "yd_shop"}, {23, "yd_storage"},
+  -- "Hello. / Do you have any sidequests?" menus of the four towns, and Yellow Drops' shop and storage menus, but not the storage
+  -- keepers' menus (Hag, Couscous, Basker, Enga) in the towns. The engine (TOWN TalkOptionAdd) takes `menus` / `except_menus`
+  -- (kinds outside, interior, plain, shop, storage) and keeps ONE rule per (mod, area, label), so there is one call per area.
+  -- Not expressible: "not for shopkeepers while an ally walks" (only_while_toan is per rule, not per kind): shopkeepers keep the
+  -- option with an ally, which GAPS.md lists.
+  local RULES = {
+    {area = 0, menus = {"outside", "interior", "shop"}, except_menus = {"storage"}},
+    {area = 1, menus = {"outside", "interior", "shop"}, except_menus = {"storage"}},
+    {area = 2, menus = {"outside", "interior", "shop"}, except_menus = {"storage"}},
+    {area = 3, menus = {"outside", "interior", "shop"}, except_menus = {"storage"}},
+    {area = 23, menus = {"shop", "storage"}},
   }
   local added = {}
   local function add_options()
-    for _, m in ipairs(MENUS) do
-      local key = m[1] .. m[2]
-      if not added[key] then
-        local r = E.call("characters.talk_option_add", {area = m[1], label = Q.OPTION_LABEL, menu = m[2]})
-        if not r and not added.fallback then
-          -- an engine without the menu selector: one option per area, shown in every menu of it
-          added.fallback = true
-          Q.log_once("menu_selector", "TQ-06: characters.talk_option_add rejected the menu selector, adding the option to whole areas")
-        end
-        if not r and added.fallback then r = E.call("characters.talk_option_add", {area = m[1], label = Q.OPTION_LABEL}) end
-        if r then added[key] = true end
+    for _, rule in ipairs(RULES) do
+      if not added[rule.area] then
+        local r, err = E.call("characters.talk_option_add",
+          {area = rule.area, label = Q.OPTION_LABEL, menus = rule.menus, except_menus = rule.except_menus})
+        if r then added[rule.area] = true
+        else Q.log_once("option_" .. rule.area, "TQ-06: characters.talk_option_add refused for area " .. rule.area .. ": " .. tostring(err and err.message)) end
       end
     end
   end
@@ -4424,7 +4466,7 @@ E.feature("TQ-06", E.quests.NEEDS_OPTION, function(E)
     local handler = Q.sq[ev.area] and Q.sq[ev.area][npc]
     local text = handler and handler({area = ev.area, npc = npc})
     text = text or flavour(ev.area, npc) or E.data.town_text.default_sidequest_reply
-    E.call("characters.talk_override", {area = ev.area, npc = npc, text = text})
+    E.call("characters.talk_override", {area = ev.area, npc = npc, text = text, once = true})   -- sticky otherwise: it would become the greeting
   end)
 end)
 
@@ -4891,11 +4933,11 @@ E.feature("TQ-19", {"characters.talk_override", "characters.talk_option_add", "g
     end
   end)
 
-  -- TQ-20 Sam's reward: the fish become visible at the Queens Sea (applied again after each load).
+  -- TQ-20 Sam's reward: the fish become visible at the Queens Sea. Sent on every state load with the flag's value, so a save
+  -- without it (or a new game) after one with it hides them again. Not at setup: the flag read there is the last slot used.
   local function apply_visible()
-    if Q.get("sam_special") == 1 then E.call("fishing.visible_set", {area = 19, visible = true}) end
+    E.call("fishing.visible_set", {area = 19, visible = Q.get("sam_special") == 1})
   end
-  apply_visible()
   Q.on_state_loaded(apply_visible)
 
   -- Mardan Eins / Twei / Arise Mardan equipped by Toan: fishing points of the fish x2 / x3 / x5 except Mardan (5) and Baron (17).
@@ -4953,9 +4995,10 @@ E.feature("TQ-22", {"characters.talk_override", "characters.talk_option_add", "g
   -- conditional that reverts by itself (PNACH 265-266); the HP cap bytes stay once written (TownCharacter.cs:125-127).
   -- Values: see plan/GAPS.md (retail numbers to confirm in the engine).
   local MAYOR_CAPS = {max_hp_cap = 250, thirst_cap = 110, defense_cap = 99}
-  local RETAIL_CAPS = {max_hp_cap = 200, thirst_cap = 100, defense_cap = 99}
+  -- Phase 0 gives the caps back with player.caps_clear (no arguments): the engine's retail caps are per character (max HP
+  -- 170/140/170/140/180/160, Gourd thirst 90), so there is no single set of retail numbers to send.
   local function apply_caps()
-    E.call("player.caps_set", Q.get("mayor_phase") ~= 0 and MAYOR_CAPS or RETAIL_CAPS)
+    if Q.get("mayor_phase") ~= 0 then E.call("player.caps_set", MAYOR_CAPS) else E.call("player.caps_clear") end
   end
   if Q.get("mayor_phase") ~= 0 then apply_caps() end   -- nothing to undo at startup
   Q.on_state_loaded(apply_caps)                   -- a load can bring any phase: raised or retail caps
@@ -5181,7 +5224,7 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
   local eyeball_on = false
   local applied_once = false   -- the stored/first stock has been written for the loaded save
   local warned_set = false
-  local in_game = true         -- false only between a title scene entry and the next scene (no stock at the title)
+  local in_game = nil          -- nil: no scene seen yet (a mid-session enable: in game). false at the title and at the start-up screens (scene "other" before a game)
 
   local function contains(list, item)
     for _, v in ipairs(list) do if v == item then return true end end
@@ -5281,7 +5324,7 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
   end
 
   local function check()
-    if not in_game then return end                     -- at the title nothing is stocked (a new game has no slot id yet)
+    if in_game == false then return end                     -- at the title nothing is stocked (a new game has no slot id yet)
     local w = E.call("world.get")
     local have_day = type(w) == "table" and type(w.day) == "number"
     local day = have_day and math.floor(w.day) or nil
@@ -5312,7 +5355,10 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
     E.on("game.save.loaded", function() forget(); check() end)
   end
   E.on("game.scene.entered", function(ev)
-    if ev.scene_id == "title" then in_game = false; forget() else in_game = true; check() end
+    if ev.scene_id == "title" then in_game = false; forget()
+    elseif ev.scene_id == "other" then
+      if not (E.in_game and E.in_game()) then in_game = false end
+    else in_game = true; check() end
   end)
 
   E.shops = {numbers = SHOP_NO, reroll = reroll, apply = apply}
@@ -5385,7 +5431,7 @@ do
     end
   end
   local function poll()
-    local w = E.call("world.get")
+    local w = E.world()
     if type(w) == "table" then update(type(w.map_no) == "number" and w.map_no or nil) end
   end
   function E.town.map_no() return last end
@@ -5930,8 +5976,12 @@ E.feature("weapons_chronicle_sword", {"game.enemy_hit", "entities.query", "comba
     for _, m in ipairs(monsters()) do
       local h = m.entity_id
       if h ~= ev.entity and m.health.current > 0 and m.position then
-        local dx, dz = m.position.x - p.position.x, m.position.z - p.position.z
-        local d = math.sqrt(dx * dx + dz * dz)
+        -- the engine's own distance to the player (entities.query player_distance) when it has it, else the XZ distance
+        local d = m.player_distance
+        if type(d) ~= "number" then
+          local dx, dz = m.position.x - p.position.x, m.position.z - p.position.z
+          d = math.sqrt(dx * dx + dz * dz)
+        end
         if d > 0 and d < 300 then
           local amt
           if d < 50 then amt = dmg // 2
@@ -5980,10 +6030,12 @@ E.feature("weapons_angel_gear", {"player.set"}, function(E)
 end)
 
 -- RS-48 Tall Hammer (CE:478-531): -0.099915 (999.15 * 0.0001) per hit while size in [0.3, 1.0].
--- Deviation: entities.scale_set takes 0.5..3.0 so the floor is 0.5 not ~0.2; the size is a multiplier of the native
+-- Deviation: the shipped entities.scale_set takes 0.5..3.0 (floor 0.5, not ~0.2); the engine that also has
+-- player.weapon_runtime_set takes 0.05..3.0, so the hits shrink to the C#'s ~0.2. The size is a multiplier of the native
 -- one, tracked here (champions: other modules record their scale in E.enemy_scales so they never shrink).
 E.enemy_scales = E.enemy_scales or {}
 E.feature("weapons_tall_hammer", {"game.enemy_hit", "entities.scale_set"}, function(E)
+  local floor = E.has("player.weapon_runtime_set") and 0.05 or 0.5
   -- Enemy handles are per floor: forget the recorded sizes of the previous one (champion scales are re-recorded by
   -- their module when it spawns them).
   local function clear() for k in pairs(E.enemy_scales) do E.enemy_scales[k] = nil end end
@@ -5992,7 +6044,7 @@ E.feature("weapons_tall_hammer", {"game.enemy_hit", "entities.scale_set"}, funct
     if not mine(ev, 324, "goro") or not ev.entity then return end
     local size = E.enemy_scales[ev.entity] or 1.0
     if size >= 0.3 and size <= 1.0 then
-      local n = math.max(0.5, size - 999.15 * 0.0001)
+      local n = math.max(floor, size - 999.15 * 0.0001)
       if E.call("entities.scale_set", {entity = ev.entity, scale = n}) then E.enemy_scales[ev.entity] = n end
     end
   end)
@@ -6010,10 +6062,13 @@ function W.inferno_attack(base, att, hp, maxhp, thirst, maxthirst)
   return t + hb + tb, t
 end
 E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
-  local sent
-  E.on("game.scene.entered", function() sent = nil end)   -- a new floor may have dropped the formula: re-register
+  local sent, runtime
+  E.on("game.scene.entered", function() sent, runtime = nil, nil end)   -- a new floor may have dropped the formula: re-register
   E.every(E.ms(250), function()
-    if not W.equipped("goro", 329) then return end
+    if not W.equipped("goro", 329) then
+      if runtime then runtime = nil; E.call("player.weapon_runtime_clear") end   -- hand the attack back at once
+      return
+    end
     local p = E.call("player.get")
     local c = E.call("characters.get", "goro")
     local th = E.call("player.thirst_get")
@@ -6024,6 +6079,14 @@ E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
     if not (c.max_hp and c.max_hp > 0 and th.max_water and th.max_water > 0) then return end   -- 0 would give NaN -> x100
     local new, _ = W.inferno_attack(p.weapon.attack, att, c.hp, c.max_hp, th.water, th.max_water)
     local real = p.weapon.attack + att
+    if E.has("player.weapon_runtime_set") then
+      -- The engine can hold the live weapon's attack: CE writes the new attack itself, so send it (not saved, dropped with the weapon).
+      local attack = math.max(0, math.min(32767, math.floor(new)))
+      if runtime ~= attack then
+        if E.call("player.weapon_runtime_set", {attack = attack}) then runtime = attack end
+      end
+      return
+    end
     local value = math.min(100, new / math.max(1, real))
     -- Registered once; re-registered (same id replaces) only when the factor changes, not every 250 ms.
     if sent == nil or math.abs(value - sent) > 1e-6 then
@@ -6048,7 +6111,11 @@ E.feature("weapons_mobius", {"game.player.charge", "combat.orb_damage_set"}, fun
     if ev.character ~= "ruby" or not W.equipped("ruby", 341) then return end
     if ev.released then
       -- E9 release info: the flashes are over, the orbs exist now.
-      if damage then released = true; pending_until = E.frame + E.ms(10000) end
+      if damage then
+        -- orb_ids: the orb-pool slots the release fired. None fired (a cancelled charge): nothing to write the damage to.
+        if type(ev.orb_ids) == "table" and next(ev.orb_ids) == nil then stop(); return end
+        released = true; pending_until = E.frame + E.ms(10000)
+      end
       return
     end
     if ev.flash == false or (ev.level == 0 and not ev.flash) then stop(); return end   -- the next attack
@@ -6069,7 +6136,11 @@ E.feature("weapons_mobius", {"game.player.charge", "combat.orb_damage_set"}, fun
   E.every(3, function()
     if damage and pending_until then
       if E.frame > pending_until then stop()
-      else E.call("combat.orb_damage_set", {damage = damage}) end
+      else
+        local r = E.call("combat.orb_damage_set", {damage = damage})
+        -- after the release the orbs are in flight: when none is left the window is over (the engine reports how many it wrote)
+        if released and type(r) == "table" and r.orbs == 0 then stop() end
+      end
     end
   end)
 end)
@@ -6078,17 +6149,24 @@ end)
 -- all circles are re-rolled Next(10). Needs E10.
 E.feature("weapons_secret_armlet", {"dungeons.circles_get", "dungeons.circles_set"}, function(E)
   local changed = false
+  local back = false
   local function circles()
     local r = E.call("dungeons.circles_get")
+    back = r ~= nil and r.back_floor == true
     return r and (r.circles or r) or {}
   end
+  -- dungeons.circles_set takes exactly {index, effect} per circle (the side is the call's back_floor), applied to the floor given.
   local function write(list, f)
     local out = {}
     for _, c in ipairs(list) do
       local e = f(c)
-      if e ~= nil then out[#out + 1] = {index = c.index, back_floor = c.back_floor, effect = e} end
+      if e ~= nil then out[#out + 1] = {index = c.index, effect = e} end
     end
-    if #out > 0 then E.call("dungeons.circles_set", {circles = out}) end
+    if #out > 0 then
+      local a = {circles = out}
+      if back then a.back_floor = true end
+      E.call("dungeons.circles_set", a)
+    end
     return #out > 0
   end
   E.on("game.dungeon.generated", function() changed = false end)
@@ -6290,17 +6368,31 @@ E.feature("weapons_lamb", {"game.constants_set"}, function(E)
   E.set_constants({lamb_wolf_threshold = v, lamb_human_threshold = v})
 end)
 
--- Weapon prices. Enhanced: Shop.cs:67-81 (newBuyPrices / newSellPrices from 0x20291E40). shops.set_price takes 0..32767
--- (s16 price list), so values above are clamped; they were ushorts upstream.
+-- Weapon prices. Enhanced: Shop.cs:67-81 (newBuyPrices / newSellPrices from 0x20291E40; ushorts upstream). shops.set_price takes
+-- 0..65535 in the engine that also has player.weapon_runtime_set (the items branch), 0..32767 (s16 price list) in the shipped one,
+-- so values above the limit are clamped there. Every call's result is checked; a failed price is retried on later scenes (a
+-- first pass with no save loaded fails), a few times, like shops_prices.
 E.feature("weapons_prices", {"shops.set_price"}, function(E)
-  for _, p in ipairs(E.data.weapon_prices) do
-    local buy, sell = p.buy, p.sell
-    if buy > 32767 or sell > 32767 then
-      E.log("warn", ("weapons_prices: %s price clamped to 32767 (engine limit)"):format(p.name))
-      buy, sell = math.min(buy, 32767), math.min(sell, 32767)
+  local limit = E.has("player.weapon_runtime_set") and 65535 or 32767
+  local todo, attempts, warned = {}, 0, false
+  for _, p in ipairs(E.data.weapon_prices) do todo[#todo + 1] = p end
+  local function pass()
+    attempts = attempts + 1
+    local left = {}
+    for _, p in ipairs(todo) do
+      local buy, sell = p.buy, p.sell
+      if buy > limit or sell > limit then
+        if not warned then E.log("warn", ("weapons_prices: %s price clamped to %d (engine limit)"):format(p.name, limit)) end
+        warned = true
+        buy, sell = math.min(buy, limit), math.min(sell, limit)
+      end
+      if not E.call("shops.set_price", {item_id = p.id, buy_price = buy, sell_price = sell}) then left[#left + 1] = p end
     end
-    E.call("shops.set_price", {item_id = p.id, buy_price = buy, sell_price = sell})
+    todo = left
+    if #left > 0 and attempts >= 5 then E.log("warn", "weapons_prices: " .. #left .. " weapon prices not set") end
   end
+  pass()
+  E.on("game.scene.entered", function() if #todo > 0 and attempts < 5 then pass() end end)
 end)
 
 -- PW-19: every 1 s re-roll the special effect bytes of 10 weapons. Enhanced: Weapons.cs:3571-3788 (outer roll Next(100)
@@ -6459,6 +6551,8 @@ E.feature("weapons_zeus", {"weapons.definition_set"}, function(E)
     return true
   end
   local function check(baseline_only)
+    -- Between a load at the title and the first scene the save data is already the new save's: never a level-up.
+    if E.in_game and not E.in_game() then return end
     local d = defn(SOZ)
     for _, inst in ipairs(d and d.instances or {}) do
       local k = inst.character .. ":" .. inst.slot
@@ -6474,7 +6568,10 @@ E.feature("weapons_zeus", {"weapons.definition_set"}, function(E)
   -- Another save (or the title) must never count as a level-up (Dungeon.cs compares only inside the level-up menus):
   -- the starting levels are read right at the load, not at the first poll.
   W.on_state_loaded(function() last = {}; apply(); check(true) end)
-  E.on("game.scene.entered", function(ev) if ev.scene_id ~= "title" then apply(); check(false) end end)
+  E.on("game.scene.entered", function(ev)
+    if ev.scene_id == "title" then last = {}                 -- per-save: the levels of the game just left
+    elseif ev.scene_id ~= "other" then apply(); check(false) end
+  end)
   E.every(E.ms(1000), function() check(false) end)
 end)
 
@@ -6560,6 +6657,7 @@ E.feature("weapons_element", {"weapons.element_set", "input.bind", "input.consum
     lock_until = E.frame + E.ms(1100)   -- Dayuppy.cs Thread.Sleep(1100)
   end
   E.on("game.tick", function()
+    if E.scene == "title" or E.scene == "town" then return end            -- no element swap there: no two consume calls per tick
     local u = E.call("input.consume", {id = "elem_up"})
     local d = E.call("input.consume", {id = "elem_down"})
     if u and u.pressed then try("up") elseif d and d.pressed then try("down") end

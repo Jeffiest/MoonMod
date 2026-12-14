@@ -115,8 +115,12 @@ E.feature("weapons_chronicle_sword", {"game.enemy_hit", "entities.query", "comba
     for _, m in ipairs(monsters()) do
       local h = m.entity_id
       if h ~= ev.entity and m.health.current > 0 and m.position then
-        local dx, dz = m.position.x - p.position.x, m.position.z - p.position.z
-        local d = math.sqrt(dx * dx + dz * dz)
+        -- the engine's own distance to the player (entities.query player_distance) when it has it, else the XZ distance
+        local d = m.player_distance
+        if type(d) ~= "number" then
+          local dx, dz = m.position.x - p.position.x, m.position.z - p.position.z
+          d = math.sqrt(dx * dx + dz * dz)
+        end
         if d > 0 and d < 300 then
           local amt
           if d < 50 then amt = dmg // 2
@@ -165,10 +169,12 @@ E.feature("weapons_angel_gear", {"player.set"}, function(E)
 end)
 
 -- RS-48 Tall Hammer (CE:478-531): -0.099915 (999.15 * 0.0001) per hit while size in [0.3, 1.0].
--- Deviation: entities.scale_set takes 0.5..3.0 so the floor is 0.5 not ~0.2; the size is a multiplier of the native
+-- Deviation: the shipped entities.scale_set takes 0.5..3.0 (floor 0.5, not ~0.2); the engine that also has
+-- player.weapon_runtime_set takes 0.05..3.0, so the hits shrink to the C#'s ~0.2. The size is a multiplier of the native
 -- one, tracked here (champions: other modules record their scale in E.enemy_scales so they never shrink).
 E.enemy_scales = E.enemy_scales or {}
 E.feature("weapons_tall_hammer", {"game.enemy_hit", "entities.scale_set"}, function(E)
+  local floor = E.has("player.weapon_runtime_set") and 0.05 or 0.5
   -- Enemy handles are per floor: forget the recorded sizes of the previous one (champion scales are re-recorded by
   -- their module when it spawns them).
   local function clear() for k in pairs(E.enemy_scales) do E.enemy_scales[k] = nil end end
@@ -177,7 +183,7 @@ E.feature("weapons_tall_hammer", {"game.enemy_hit", "entities.scale_set"}, funct
     if not mine(ev, 324, "goro") or not ev.entity then return end
     local size = E.enemy_scales[ev.entity] or 1.0
     if size >= 0.3 and size <= 1.0 then
-      local n = math.max(0.5, size - 999.15 * 0.0001)
+      local n = math.max(floor, size - 999.15 * 0.0001)
       if E.call("entities.scale_set", {entity = ev.entity, scale = n}) then E.enemy_scales[ev.entity] = n end
     end
   end)
@@ -195,10 +201,13 @@ function W.inferno_attack(base, att, hp, maxhp, thirst, maxthirst)
   return t + hb + tb, t
 end
 E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
-  local sent
-  E.on("game.scene.entered", function() sent = nil end)   -- a new floor may have dropped the formula: re-register
+  local sent, runtime
+  E.on("game.scene.entered", function() sent, runtime = nil, nil end)   -- a new floor may have dropped the formula: re-register
   E.every(E.ms(250), function()
-    if not W.equipped("goro", 329) then return end
+    if not W.equipped("goro", 329) then
+      if runtime then runtime = nil; E.call("player.weapon_runtime_clear") end   -- hand the attack back at once
+      return
+    end
     local p = E.call("player.get")
     local c = E.call("characters.get", "goro")
     local th = E.call("player.thirst_get")
@@ -209,6 +218,14 @@ E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
     if not (c.max_hp and c.max_hp > 0 and th.max_water and th.max_water > 0) then return end   -- 0 would give NaN -> x100
     local new, _ = W.inferno_attack(p.weapon.attack, att, c.hp, c.max_hp, th.water, th.max_water)
     local real = p.weapon.attack + att
+    if E.has("player.weapon_runtime_set") then
+      -- The engine can hold the live weapon's attack: CE writes the new attack itself, so send it (not saved, dropped with the weapon).
+      local attack = math.max(0, math.min(32767, math.floor(new)))
+      if runtime ~= attack then
+        if E.call("player.weapon_runtime_set", {attack = attack}) then runtime = attack end
+      end
+      return
+    end
     local value = math.min(100, new / math.max(1, real))
     -- Registered once; re-registered (same id replaces) only when the factor changes, not every 250 ms.
     if sent == nil or math.abs(value - sent) > 1e-6 then
@@ -233,7 +250,11 @@ E.feature("weapons_mobius", {"game.player.charge", "combat.orb_damage_set"}, fun
     if ev.character ~= "ruby" or not W.equipped("ruby", 341) then return end
     if ev.released then
       -- E9 release info: the flashes are over, the orbs exist now.
-      if damage then released = true; pending_until = E.frame + E.ms(10000) end
+      if damage then
+        -- orb_ids: the orb-pool slots the release fired. None fired (a cancelled charge): nothing to write the damage to.
+        if type(ev.orb_ids) == "table" and next(ev.orb_ids) == nil then stop(); return end
+        released = true; pending_until = E.frame + E.ms(10000)
+      end
       return
     end
     if ev.flash == false or (ev.level == 0 and not ev.flash) then stop(); return end   -- the next attack
@@ -254,7 +275,11 @@ E.feature("weapons_mobius", {"game.player.charge", "combat.orb_damage_set"}, fun
   E.every(3, function()
     if damage and pending_until then
       if E.frame > pending_until then stop()
-      else E.call("combat.orb_damage_set", {damage = damage}) end
+      else
+        local r = E.call("combat.orb_damage_set", {damage = damage})
+        -- after the release the orbs are in flight: when none is left the window is over (the engine reports how many it wrote)
+        if released and type(r) == "table" and r.orbs == 0 then stop() end
+      end
     end
   end)
 end)
@@ -263,17 +288,24 @@ end)
 -- all circles are re-rolled Next(10). Needs E10.
 E.feature("weapons_secret_armlet", {"dungeons.circles_get", "dungeons.circles_set"}, function(E)
   local changed = false
+  local back = false
   local function circles()
     local r = E.call("dungeons.circles_get")
+    back = r ~= nil and r.back_floor == true
     return r and (r.circles or r) or {}
   end
+  -- dungeons.circles_set takes exactly {index, effect} per circle (the side is the call's back_floor), applied to the floor given.
   local function write(list, f)
     local out = {}
     for _, c in ipairs(list) do
       local e = f(c)
-      if e ~= nil then out[#out + 1] = {index = c.index, back_floor = c.back_floor, effect = e} end
+      if e ~= nil then out[#out + 1] = {index = c.index, effect = e} end
     end
-    if #out > 0 then E.call("dungeons.circles_set", {circles = out}) end
+    if #out > 0 then
+      local a = {circles = out}
+      if back then a.back_floor = true end
+      E.call("dungeons.circles_set", a)
+    end
     return #out > 0
   end
   E.on("game.dungeon.generated", function() changed = false end)

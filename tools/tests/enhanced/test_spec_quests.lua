@@ -31,13 +31,16 @@ return function(T)
     g.attach = {}
     g.floors = o.floors or {[0] = 3, 3, 3, 3, -1, -1, -1}
     g.stats = {}
-    f:define_op("characters.talk_override", function(a) g.over[#g.over + 1] = a; return {applied = true} end)
-    f:define_op("characters.talk_option_add", function(a) g.options[#g.options + 1] = a; return {added = true} end)
-    f:define_op("fishing.points_add", function(a) g.points[#g.points + 1] = a.amount; return {added = a.amount} end)
-    f:define_op("fishing.points_multiplier_set", function(a) g.weights[#g.weights + 1] = a; return {set = true} end)
-    f:define_op("dungeons.limit_zone_set", function() return {set = true} end)
-    f:define_op("fishing.visible_set", function(a) g.visible[#g.visible + 1] = a; return {set = true} end)
-    f:define_op("player.caps_set", function(a) g.caps[#g.caps + 1] = a; return {set = true} end)
+    f:engine_ops({"characters.talk_override", "characters.talk_option_add", "fishing.points_add", "fishing.points_multiplier_set",
+                  "dungeons.limit_zone_set", "fishing.visible_set", "player.caps_set", "player.caps_clear"}, {
+      ["characters.talk_override"] = function(a) g.over[#g.over + 1] = a end,
+      ["characters.talk_option_add"] = function(a) g.options[#g.options + 1] = a end,
+      ["fishing.points_add"] = function(a) g.points[#g.points + 1] = a.amount end,
+      ["fishing.points_multiplier_set"] = function(a) g.weights[#g.weights + 1] = a end,
+      ["fishing.visible_set"] = function(a) g.visible[#g.visible + 1] = a end,
+      ["player.caps_set"] = function(a) g.caps[#g.caps + 1] = a end,
+      ["player.caps_clear"] = function() g.caps[#g.caps + 1] = "clear" end,
+    })
     f:define_op("items.storage", function() return g.storage end)
     f:define_op("dungeons.list", function()
       local out = {}
