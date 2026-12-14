@@ -274,6 +274,10 @@ local function slot_key()
   return "slot:" .. tostring(s.slot_id) .. ":" .. tostring(s.slot_generation)
 end
 local function read_key() st.key = slot_key(); return st.key end
+-- The autosave event carries slot_id "auto" (generation null, autosave true). It is its own store ("slot:auto"); the numbered
+-- slot stays the current one (the engine's save.slot_id does not move on an autosave write or load).
+local AUTO_KEY = "slot:auto"
+local function is_auto(ev) return type(ev) == "table" and (ev.autosave == true or ev.slot_id == "auto") end
 local function key_of(ev)
   if type(ev) == "table" and ev.slot_id ~= nil then
     st.key = "slot:" .. tostring(ev.slot_id) .. ":" .. tostring(ev.slot_generation)
@@ -391,13 +395,22 @@ end)
 
 E.on(SAVE_LOADED, function(ev)
   st.session = false
-  load_from(key_of(ev), "load")
+  if is_auto(ev) then
+    load_from(AUTO_KEY, "load")
+    E.state_key = read_key()      -- later saves belong to the numbered slot that is still current
+  else
+    load_from(key_of(ev), "load")
+  end
   if st.at_title or not st.in_game and not E.call("world.get") then st.pending = "load"
   else st.in_game = true; fire("load") end
 end)
 
 E.on(SAVE_WRITTEN, function(ev)
   if st.session then return end
+  if is_auto(ev) then
+    if E.state then E.call("save.set", AUTO_KEY, E.state) end
+    return
+  end
   local key = key_of(ev)
   if not key or not E.state then return end
   carry(key)

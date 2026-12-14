@@ -146,6 +146,7 @@ function S.new_game(T, opts)
   local want = {"dungeons.chests_set", "dungeons.clown_rewards_set", "dungeons.deepest_floor_set", "dungeons.fountain_heal_set", "dungeons.leave",
                 "player.tuning_set", "combat.register_player_formula", "items.attachment_give", "items.definition_set", "game.constants_set",
                 "game.return_to_title", "render.fov_scale_set", "render.fov_scale_clear", "audio.se_mute_set", "audio.se_mute_clear", "audio.bgm_stop"}
+  if opts.battle_bgm_rule then want[#want + 1] = "dungeons.battle_bgm_rule_set" end   -- the merged engine's rule op (opt in)
   local paths = {}
   for _, p in ipairs(want) do if not no[p] then paths[#paths + 1] = p end end
   fake:engine_ops(paths, {
@@ -165,6 +166,7 @@ function S.new_game(T, opts)
     ["audio.se_mute_set"] = function(a) rec("mute", a); st.mute = a end,
     ["audio.se_mute_clear"] = function() st.mute = nil end,
     ["audio.bgm_stop"] = function() st.bgm_stops = (st.bgm_stops or 0) + 1 end,
+    ["dungeons.battle_bgm_rule_set"] = function(a) rec("bgm_rule", a); st.bgm_rule = a end,
   })
   -- entities.set_stats with the E11 fields: strip them, remember them, pass the rest to the fake.
   local base_stats = fake.game.entities.set_stats

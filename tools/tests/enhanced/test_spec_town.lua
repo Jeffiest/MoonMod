@@ -159,14 +159,15 @@ return function(T)
     local g = new({before = function(g) g.fake.s.area_id = 2 end})
     local function at(a) g:go(a); return g.rules[#g.rules] end
     g:go(2)
+    local skip = {}
+    for _, m in ipairs((at(2) or {}).skip_event_init_maps or {}) do skip[m] = true end
     for _, a in ipairs({11, 13, 33, 35, 37, 14}) do
-      local r = at(a)
-      eq(r and r.event_points, false, "ally: event points off in area " .. a .. " (TownCharacter.cs:414-421)")
+      check(skip[a], "ally: event points off in map " .. a .. " (TownCharacter.cs:414-421, skip_event_init_maps)")
     end
     for _, a in ipairs({0, 1, 19, 3}) do
       local r = at(a)
       eq(r and r.fishing, false, "ally: fishing off in area " .. a .. " (TownCharacter.cs:1069-1096)")
-      eq(r and r.event_points, true, "event points on in area " .. a)
+      check(not skip[a], "event points on in area " .. a)
     end
     local r = at(2)
     eq(r and r.fishing, true, "Queens town (2): fishing not blocked (TownCharacter.cs:1071-1094)")

@@ -124,26 +124,52 @@ return function(T)
   do
     local g = new({}, function(g) area(g, 0) end)
     local r = g.rec.rules[#g.rec.rules]
-    T.deep_eq(r, {stairs = false, event_points = true, fishing = false, house_doors = "complete_or_parts", xiao_fp_height = 5.0},
-              "Norune (MapNo 0): no stairs, fishing off, Xiao first-person height 5.0, event points on")
+    T.deep_eq(r, {stairs = false, fade_events = false, fishing = false, house_doors = "complete_or_parts", xiao_fp_height = 5.0,
+                  skip_event_init_maps = {11, 13, 14, 33, 35, 37},
+                  event_blocks = {{map = 3, interior = "i04h01"}, {map = 1, interior = "i02h02"}, {map = 2, interior = "i03h07"}}},
+              "Norune (MapNo 0): no stairs, no walk events, fishing off, Xiao first-person height 5.0, event points off at init in 6 maps, talk-event blocks")
+    eq(r.event_points, nil, "event_points is left at its default: the skip list does it per map")
     moved(g, 0, 14)
     r = g.rec.rules[#g.rec.rules]
-    eq(r.event_points, false, "Brownboo (14): event points off")
     eq(r.fishing, true, "Brownboo: fishing allowed")
-    for _, a in ipairs({11, 13, 33, 35, 37}) do
-      moved(g, 0, a)
-      eq(g.rec.rules[#g.rec.rules].event_points, false, "MapNo " .. a .. ": event points off")
-    end
     for _, a in ipairs({0, 1, 19, 3}) do
       moved(g, 5, a)
       eq(g.rec.rules[#g.rec.rules].fishing, false, "MapNo " .. a .. ": fishing off")
     end
     moved(g, 0, 2)
     r = g.rec.rules[#g.rec.rules]
-    check(r.fishing and r.event_points, "Queens: both allowed")
+    eq(r.fishing, true, "Queens: fishing allowed")
     local n = #g.rec.rules
     g:tick(60)
     eq(#g.rec.rules, n, "rules are re-sent on a map change only")
+  end
+
+  do -- an engine whose E19 takes only the per-map booleans: the old per-map rules
+    local g = T.new_game({no_load = true})
+    local rules = {}
+    g.fake:define_op("party.town_menu_rule_set", function(a) return {ok = true} end)
+    g.fake:define_op("world.clock_areas_set", function(a) return {ok = true} end)
+    g.fake:define_op("party.town_ally_rules_set", function(a)
+      for k in pairs(a) do
+        if k ~= "stairs" and k ~= "event_points" and k ~= "fishing" and k ~= "house_doors" and k ~= "xiao_fp_height" then
+          return nil, {code = "invalid_argument", message = "party.town_ally_rules_set expects {stairs?, event_points?, fishing?, house_doors?, xiao_fp_height?}"}
+        end
+      end
+      rules[#rules + 1] = a
+      return {ok = true}
+    end)
+    g.fake:define_op("scripts.override", function(a, fn) return {ok = true} end)
+    area(g, 0)
+    g.mod.on_load()
+    T.deep_eq(rules[#rules], {stairs = false, event_points = true, fishing = false, house_doors = "complete_or_parts", xiao_fp_height = 5.0},
+              "old engine, Norune: the per-map booleans")
+    moved(g, 0, 14)
+    eq(rules[#rules].event_points, false, "old engine, Brownboo: event points off")
+    eq(rules[#rules].fishing, true, "old engine, Brownboo: fishing allowed")
+    for _, a in ipairs({11, 13, 33, 35, 37}) do
+      moved(g, 0, a)
+      eq(rules[#rules].event_points, false, "old engine, MapNo " .. a .. ": event points off")
+    end
   end
 
   do -- event blocks: wired, empty by default, skip only for an ally, only in their map, only while the condition holds
@@ -209,7 +235,19 @@ return function(T)
   -- TQ-24 -------------------------------------------------------------------------------------------------------------
   do
     local g = new()
-    T.deep_eq(g.rec.clock[1], {areas = {23, 38, 40}}, "clock runs in Yellow Drops, Dark Heaven and area 40")
+    T.deep_eq(g.rec.clock[1], {areas = {23, 38, 40}, fixed_lighting = true, full_bgm = true},
+              "clock runs in Yellow Drops, Dark Heaven and area 40, with the PNACH's fixed lighting and full-volume music (RS-78)")
+  end
+
+  do -- an E17 from before the fixed-lighting / full-BGM fields refuses them: the clock alone is still set
+    local g = T.new_game({no_load = true})
+    local sets = {}
+    g.fake:define_op("world.clock_areas_set", function(a)
+      for k in pairs(a) do if k ~= "areas" then return nil, {code = "invalid_argument", message = "world.clock_areas_set expects {areas = {MapNo values}}"} end end
+      sets[#sets + 1] = a; return {ok = true}
+    end)
+    g.mod.on_load()
+    T.deep_eq(sets, {{areas = {23, 38, 40}}}, "old E17: the clock areas without the lighting and music fields")
   end
 
   -- TQ-25 -------------------------------------------------------------------------------------------------------------
@@ -221,8 +259,20 @@ return function(T)
     g:emit("game.world.location_changed", {area_id = 5, previous = {area_id = 4}})
     eq(g.E.town.game_cleared(), false, "area_id never means the credits")
     g:emit("game.world.location_changed", {area_id = 0, map_no = -1})
-    eq(g.E.town.game_cleared(), true, "the credits (map_no -1 in the event) set the cleared flag")
+    eq(g.E.town.game_cleared(), false, "a map_no of -1 means nothing: the credits are read from world.get().game_cleared")
+    g.fake.s.game_cleared = true
+    g:tick(61)
+    eq(g.E.town.game_cleared(), true, "world.get().game_cleared (the GameClearFlag the ending's save sets) sets the cleared flag within a second")
     eq(g.fake:slot_data("slot:1:7").flags.game_cleared, true, "and it is saved")
+  end
+  do -- an engine whose world.get has no game_cleared: never set; read at a scene entry too
+    local g = new()
+    g.fake.s.game_cleared = nil
+    g:tick(200)
+    eq(g.E.town.game_cleared(), false, "no field, no flag")
+    g.fake.s.game_cleared = true
+    g:emit("game.scene.entered", {scene_id = "town"})
+    eq(g.E.town.game_cleared(), true, "a scene entry reads it at once")
   end
   do -- Demon Shaft lock with a known story value
     local g = new()
@@ -233,7 +283,8 @@ return function(T)
     g:emit("game.world.location_changed", {area_id = 1, previous = {area_id = 0}})
     T.deep_eq(sets[#sets], {id = 7, value = 0}, "not cleared: the visit count is held at 0")
     g.sv = 0
-    g:emit("game.world.location_changed", {area_id = 0, map_no = -1})
+    g.fake.s.game_cleared = true
+    g:tick(61)
     T.deep_eq(sets[#sets], {id = 7, value = 1}, "credits: visit count raised to 1")
     local n = #sets
     g:emit("game.world.location_changed", {area_id = 1, previous = {area_id = 0}})

@@ -20,9 +20,10 @@
 -- in town/edit mode (CA:2836); E.town.on_map_change polls it (and takes map_no from game.world.location_changed when the
 -- engine adds it to the payload). Review town_shops findings 12-15.
 --
--- Engine shapes assumed (ENGINE_OPS E17/E18/E19, MapNo-keyed): event game.party.town_menu_select {character, map_no?};
---   party.town_menu_rule_set {allow, block_areas = MapNos, reset_on_map_change?}; party.town_ally_rules_set per-map
---   booleans, re-sent on each map change. Where the engine does not do something yet (the reset to Toan, the switch
+-- Engine shapes (merged engine, claude/engine-merged 167b5a7; plan/engine-docs/E18-E19.md): event game.party.town_menu_select
+--   {character, previous, area}; party.town_menu_rule_set {allow, block_areas = MapNos, reset_on_map_change?}; party.town_ally_rules_set
+--   one call with MapNo-keyed lists (skip_event_init_maps, event_blocks), no per-map re-sending. An engine whose rules take only the
+--   per-map booleans is still driven (see apply_rules). Where the engine does not do something yet (the reset to Toan, the switch
 --   while the menu is open) a Lua fallback works today and is a no-op once the engine does it.
 --
 -- Engine: party.town_menu_rule_set + event game.party.town_menu_select (E18), party.town_set_active, party.town_active,
@@ -254,14 +255,58 @@ E.feature("town_ally_rules", {"party.town_active", "party.town_ally_rules_set", 
   end)
   if not ok then E.log("warn", "town_ally_rules: native.event.run override not installed: " .. tostring(err and err.message)) end
 
-  -- E19 rules depend on the MapNo (event points and fishing are only gated in some maps), so they are set per map.
+  -- E19 rules (apply only while a character other than Toan walks; MapNo-keyed, so one call covers every map):
+  --   stairs = false              RS-73 ladders (PNACH 0x16C0A4 / 0x16C0B0)
+  --   fade_events = false         RS-73 cutscenes (0x17A24C / 0x17A27C = the walk's queued FadeOutToEvent events)
+  --   house_doors                 TQ-02 Georama houses open when complete or every part is collected
+  --   fishing = false             TQ-09 in MapNo 0, 1, 3 and 19 (FISHING_OFF) only, so it is the one field sent per map; the engine tells
+  --                               the mod through game.fishing.refused and town_text shows "Only {name1} is able to fish here."
+  --   xiao_fp_height = 5.0        RS-84 (retail 14; the engine keeps it in the xiao_fp_height constant, which is its only path)
+  --   skip_event_init_maps        RS-84 event points off at map init in 11, 13, 14, 33, 35, 37 (TC:393-401, EVENT_POINTS_OFF)
+  --   event_blocks                RS-73 talk events nopped inside Jibubu's, Bunbuku's and Basker's houses (any program: the PNACH
+  --                               nops the call itself). The interior names are inferred from the PNACH's interior ids 1, 2 and 7
+  --                               ("i0<town>h0<id>", like the engine's i04h04): unverified, a wrong name blocks nothing. Yaya's
+  --                               (only while a flag is off), the Joker door, the Yellow Drops bunny and the mayor door need a story
+  --                               flag id or a program number that is not known yet (GAPS.md); they stay in E.town.event_blocks
+  --                               for the native.event.run override above.
+  local ENGINE_EVENT_BLOCKS = {
+    {map = 3, interior = "i04h01"},      -- Jibubu (Muska Racka interior 1)
+    {map = 1, interior = "i02h02"},      -- Bunbuku (Matataki interior 2)
+    {map = 2, interior = "i03h07"},      -- Basker's item menu (Queens interior 7)
+  }
+  local function sorted_keys(set)
+    local out = {}
+    for k in pairs(set) do out[#out + 1] = k end
+    table.sort(out)
+    return out
+  end
+  local mode = nil     -- "map" (the one-call rules) or "legacy" (an engine whose E19 takes per-map booleans only)
+
+  -- The rules replace each other (one set per mod), so the whole set is sent again on every map change: only `fishing` varies by MapNo.
   local function apply_rules(map_no)
-    if type(map_no) ~= "number" then return end
+    local known = type(map_no) == "number"
+    local fishing = not (known and FISHING_OFF[map_no])
+    if mode ~= "legacy" then
+      local res, e = E.call("party.town_ally_rules_set", {
+        stairs = false,
+        fade_events = false,
+        fishing = fishing,
+        house_doors = "complete_or_parts",     -- incl. Enhanced's 5-part exceptions (Claude's house MapNo 0 h4, Cacao's 1 h1)
+        xiao_fp_height = XIAO_FP_HEIGHT,
+        skip_event_init_maps = sorted_keys(EVENT_POINTS_OFF),
+        event_blocks = ENGINE_EVENT_BLOCKS,
+      })
+      if res then mode = "map"; return end
+      if mode == "map" then E.log("warn", "town_ally_rules: rules not set: " .. tostring(e and e.message)); return end
+      E.log("info", "town_ally_rules: this engine takes only the per-map rules (" .. tostring(e and e.message) .. ")")
+      mode = "legacy"
+    end
+    if not known then return end
     local res, e = E.call("party.town_ally_rules_set", {
       stairs = false,
       event_points = not EVENT_POINTS_OFF[map_no],
-      fishing = not FISHING_OFF[map_no],
-      house_doors = "complete_or_parts",     -- incl. Enhanced's 5-part exceptions (Claude's house MapNo 0 h4, Cacao's 1 h1)
+      fishing = fishing,
+      house_doors = "complete_or_parts",
       xiao_fp_height = XIAO_FP_HEIGHT,
     })
     if not res then E.log("warn", "town_ally_rules: rules not set: " .. tostring(e and e.message)) end

@@ -11,7 +11,7 @@ E.data.champion = {
   gold_mult = 3,                    -- MiniBoss.cs:23 enemyGoldMult (minGoldDrop = base * 3)
   drop_chance = 100,                -- MiniBoss.cs:24 enemyDropChance (0-100)
   stamina_timer = 79,               -- MiniBoss.cs:25 staminaTimer (byte written at stamina base + var_offset*n + 0x2)
-  anger_frames_max = 36000,         -- the engine's entities.set_stats anger_frames limit (frames); stands in for 79 * 65536 ("angry for good")
+  anger_frames_max = 5177344,       -- 79 * 65536 as Enhanced writes it (MiniBoss.cs:25); the merged engine takes the raw word (0..2147483647)
   stamina_write_offset = 0x2,       -- MiniBoss.cs:106
   -- Dungeon.cs:1243-1257 CheckMiniBossStamina
   stamina_floor = { if_below = 60, set_to = 60000 },  -- Dungeon.cs:1247-1249 (int read at base + 0x190*n)

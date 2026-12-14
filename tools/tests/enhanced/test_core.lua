@@ -331,6 +331,30 @@ return function(T)
     eq(g.fake.s.save_writes, nil, "saving with no live state writes nothing")
   end
 
+  do -- autosave: slot_id "auto" is its own store and never moves the numbered slot
+    local g = T.new_game({core_only = true, supports = SAVE_EVENTS})
+    local E, fake = g.E, g.fake
+    local runs = recorder(E)
+    fake.s.save["slot:1:7"] = {flags = {p = 1}, v = 1}
+    fake:to_title(); fake:load_save(1, 7); fake:enter_town()
+    eq(E.flag("p"), 1, "the numbered slot is loaded")
+    E.set_flag("p", 2)
+    fake:emit("game.save.written", {slot_id = "auto", slot_generation = nil, autosave = true})
+    eq(fake:slot_data("slot:auto") and fake:slot_data("slot:auto").flags.p, 2, "an autosave write stores the live state under slot:auto")
+    eq(fake:slot_data("slot:1:7").flags.p, 1, "...and leaves the numbered slot alone")
+    eq(E.state_key, "slot:1:7", "...and the current slot key does not change")
+    fake:enter_dungeon(1, 0)
+    eq(E.state_key, "slot:1:7", "the next scene entry does not carry the state anywhere else")
+    eq(fake:slot_data("slot:1:7").flags.p, 1, "...nor commit it to the numbered slot before the game saves")
+    E.set_flag("p", 3)
+    fake:emit("game.save.loaded", {slot_id = "auto", slot_generation = nil, autosave = true})
+    eq(E.flag("p"), 2, "loading the autosave restores the autosaved flags")
+    eq(E.state_key, "slot:1:7", "...and later saves still belong to the numbered slot")
+    eq(runs[#runs], "load", "on_state_loaded runs for the autosave load")
+    fake:save()
+    eq(fake:slot_data("slot:1:7").flags.p, 2, "a normal save after an autosave load commits to the numbered slot")
+  end
+
   do -- E24: load slot 1, save to slot 2
     local g = T.new_game({core_only = true, supports = SAVE_EVENTS})
     local E, fake = g.E, g.fake

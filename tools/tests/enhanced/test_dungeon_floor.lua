@@ -118,8 +118,21 @@ return function(T)
   end
 
   do -- RS-30/31/81 constants
+    do -- keys the engine does not bind come back in `ignored`: logged once, never an error
+      local g2 = S.new_game(T, {})
+      g2.fake:define_op("game.constants_set", function(a) return {ignored = {"fog_gate_frames", "fog_gate_step", "ungaga_throw_rate"}} end)
+      local function count()
+        local n = 0
+        for _, l in ipairs(g2.fake.s.logs) do if l.message:find("game.constants_set ignored", 1, true) then n = n + 1 end end
+        return n
+      end
+      g2.E.set_constants({lamb_wolf_threshold = 0.5}); g2.E.set_constants({lamb_wolf_threshold = 0.6}); g2.E.constants_ignored_logged = nil
+      g2.E.set_constants({}); g2.E.set_constants({})
+      eq(count(), 2, "the ignored keys are logged once per run (a flag resets it here)")
+      eq(#g2.fake:error_logs(), 0, "...and not as an error")
+    end
     local g = S.new_game(T, {})
-    T.deep_eq(g.st.constants, {fog_gate_frames = 50, fog_gate_step = 30, ungaga_throw_rate = 44, funds_circle_multiplier = 1.5,
+    T.deep_eq(g.st.constants, {fog_gate_frames = 50, fog_gate_step = 30, ungaga_throw_rate = 44,
                                  trap_money_multiplier = 0.5, town_bgm_start_hour = 9.0, fishing_bite_radius = 2.0},
               "constants set at load")
     g.E.set_constants({lamb_wolf_threshold = 0.5})

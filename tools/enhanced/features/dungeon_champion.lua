@@ -71,8 +71,8 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
     if not r then return false end
     if E.call("entities.scale_set", {entity = e, scale = C.scale_size}) then E.enemy_scales[e] = C.scale_size end
     -- Two calls: the engine refuses a whole call when one field is out of range, so a refused anger must not take the
-    -- resistance and the drop chance with it. anger_frames is the engine's per-frame timer (0..36000); Enhanced's 79 * 65536 is
-    -- "angry for good", which 36000 frames (10 minutes) stands in for.
+    -- resistance and the drop chance with it (older engines; the merged one drops bad fields and lists them in `refused`).
+    -- anger_frames is the raw word 79 * 65536 ("angry for good"), valid 0..2147483647 on the merged engine.
     local x, xe = E.call("entities.set_stats", {entity = e, item_resist = C.item_resist_percent, gold_drop_chance = C.drop_chance})
     if not x and not warned_e11 then
       warned_e11 = true

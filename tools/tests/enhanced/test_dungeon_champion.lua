@@ -42,7 +42,7 @@ return function(T)
     eq(m.drop_item, 224, "35% roll: the dungeon's back-floor key (DBC 224)")
     local e = g.st.e11[g.fake:handle(m)]
     eq(e.item_resist, 10, "item resist 10 (MiniBoss.cs:22)"); eq(e.gold_drop_chance, 100, "drop chance 100 (MiniBoss.cs:24)")
-    eq(e.anger_frames, 36000, "anger timer: 79 * 65536 frames in Enhanced (MiniBoss.cs:25, 106), the engine's 36000-frame limit here")
+    eq(e.anger_frames, 5177344, "anger timer: 79 * 65536 (MiniBoss.cs:25, 106), the raw word the merged engine accepts")
     eq(ms[1].max_hp, 50, "other enemies untouched")
     eq(g.E.enemy_scales[g.fake:handle(m)], 1.5, "the scale is recorded in E.enemy_scales")
     eq(rolls(), 3, "three rolls")

@@ -44,6 +44,16 @@ return function(T)
     eq(g.st.mute, nil, "all off: the mute set is cleared")
   end
 
+  do -- the merged engine: battle music is a rule (crossfade last_floor_only), not a mute group
+    local g = S.new_game(T, {settings = {no_battle_music = true, no_beep = true}, battle_bgm_rule = true})
+    T.deep_eq(g.st.bgm_rule, {crossfade = "last_floor_only"}, "no_battle_music: dungeons.battle_bgm_rule_set{crossfade = last_floor_only}")
+    T.deep_eq(g.st.mute, {groups = {"low_weapon_hp_beep"}}, "...the beep group stays in the mute set, without battle_bgm")
+    g.fake.settings.no_battle_music = false
+    g:emit("settings.changed", {})
+    T.deep_eq(g.st.bgm_rule, {crossfade = "default"}, "turned off: the rule goes back to default")
+    eq(#g.fake:error_logs(), 0, "no errors")
+  end
+
   do -- mute music forces battle music off and stops the music at each area change
     local g = S.new_game(T, {settings = {mute_music = true}})
     T.deep_eq(g.st.mute, {groups = {"battle_bgm"}}, "mute forces no_battle_music (ModWindow.cs:352)")

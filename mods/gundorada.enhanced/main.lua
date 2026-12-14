@@ -276,6 +276,10 @@ local function slot_key()
   return "slot:" .. tostring(s.slot_id) .. ":" .. tostring(s.slot_generation)
 end
 local function read_key() st.key = slot_key(); return st.key end
+-- The autosave event carries slot_id "auto" (generation null, autosave true). It is its own store ("slot:auto"); the numbered
+-- slot stays the current one (the engine's save.slot_id does not move on an autosave write or load).
+local AUTO_KEY = "slot:auto"
+local function is_auto(ev) return type(ev) == "table" and (ev.autosave == true or ev.slot_id == "auto") end
 local function key_of(ev)
   if type(ev) == "table" and ev.slot_id ~= nil then
     st.key = "slot:" .. tostring(ev.slot_id) .. ":" .. tostring(ev.slot_generation)
@@ -393,13 +397,22 @@ end)
 
 E.on(SAVE_LOADED, function(ev)
   st.session = false
-  load_from(key_of(ev), "load")
+  if is_auto(ev) then
+    load_from(AUTO_KEY, "load")
+    E.state_key = read_key()      -- later saves belong to the numbered slot that is still current
+  else
+    load_from(key_of(ev), "load")
+  end
   if st.at_title or not st.in_game and not E.call("world.get") then st.pending = "load"
   else st.in_game = true; fire("load") end
 end)
 
 E.on(SAVE_WRITTEN, function(ev)
   if st.session then return end
+  if is_auto(ev) then
+    if E.state then E.call("save.set", AUTO_KEY, E.state) end
+    return
+  end
   local key = key_of(ev)
   if not key or not E.state then return end
   carry(key)
@@ -462,7 +475,7 @@ E.data.champion = {
   gold_mult = 3,                    -- MiniBoss.cs:23 enemyGoldMult (minGoldDrop = base * 3)
   drop_chance = 100,                -- MiniBoss.cs:24 enemyDropChance (0-100)
   stamina_timer = 79,               -- MiniBoss.cs:25 staminaTimer (byte written at stamina base + var_offset*n + 0x2)
-  anger_frames_max = 36000,         -- the engine's entities.set_stats anger_frames limit (frames); stands in for 79 * 65536 ("angry for good")
+  anger_frames_max = 5177344,       -- 79 * 65536 as Enhanced writes it (MiniBoss.cs:25); the merged engine takes the raw word (0..2147483647)
   stamina_write_offset = 0x2,       -- MiniBoss.cs:106
   -- Dungeon.cs:1243-1257 CheckMiniBossStamina
   stamina_floor = { if_below = 60, set_to = 60000 },  -- Dungeon.cs:1247-1249 (int read at base + 0x190*n)
@@ -3594,8 +3607,8 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
     if not r then return false end
     if E.call("entities.scale_set", {entity = e, scale = C.scale_size}) then E.enemy_scales[e] = C.scale_size end
     -- Two calls: the engine refuses a whole call when one field is out of range, so a refused anger must not take the
-    -- resistance and the drop chance with it. anger_frames is the engine's per-frame timer (0..36000); Enhanced's 79 * 65536 is
-    -- "angry for good", which 36000 frames (10 minutes) stands in for.
+    -- resistance and the drop chance with it (older engines; the merged one drops bad fields and lists them in `refused`).
+    -- anger_frames is the raw word 79 * 65536 ("angry for good"), valid 0..2147483647 on the merged engine.
     local x, xe = E.call("entities.set_stats", {entity = e, item_resist = C.item_resist_percent, gold_drop_chance = C.drop_chance})
     if not x and not warned_e11 then
       warned_e11 = true
@@ -3968,14 +3981,19 @@ end)
 end
 -- ==== features/dungeon_constants.lua ====
 do
--- RS-30 Fog Gate shorter, RS-31 Ungaga's item throw faster, RS-81 mystery-circle Funds 1.5x.
+-- RS-30 Fog Gate shorter, RS-31 Ungaga's item throw faster, RS-81 mystery-circle Funds 1.5x, RS-85 town music / fish bite.
 -- Op: game.constants_set (E6/E14). Several modules may want constants, so E.set_constants(tbl) merges into one table and
 -- sends the whole table (a module that sets constants itself would replace this one's: use E.set_constants).
 --   fog_gate_frames = 50, fog_gate_step = 30   Enhanced: Dungeon.cs:723-761 FixUngagaDoors (floats 150 -> 50, bytes 30), dungeons 3, 4, 5
 --   ungaga_throw_rate = 44                      Enhanced: Dungeon.cs:776-822 CheckUngagaSwap and PNACH 251-252 (cfg text "22" -> "44")
---   funds_circle_multiplier = 1.5               Enhanced: PNACH 272-273 (2.2 -> 1.5)
---   trap_money_multiplier = 0.5                 RS-81: the trap circle's Run_TrapCircle 1.2f -> 0.5f (gain = money*0.5 + 10)
---   town_bgm_start_hour = 9.0, fishing_bite_radius = 2.0   RS-85 (TQ-24/RS-78 town clock, fishing bite distance)
+--   trap_money_multiplier = 0.5                 RS-81: PNACH 272-273, the money circle's gain = money*0.5 + 10 (retail 1.2; "Funds Increased"
+--                                               2.2x -> 1.5x is the same number: total = 1 + coefficient). ONE path: the engine reads
+--                                               trap_money_multiplier before funds_circle_multiplier, so the mod no longer sends the latter.
+--   town_bgm_start_hour = 9.0, fishing_bite_radius = 2.0   RS-85 (retail 11 / 1.0). The same stores as world.town_bgm_silent_end_set and
+--                                               fishing.bite_distance_set; game.constants_set exists on every engine that has either.
+-- The engine binds neither fog_gate_* nor ungaga_throw_rate (the values live in loaded event / animation data, not in code): it skips
+-- them and lists them in `ignored`; RS-30 and RS-31 do nothing until it does (plan/GAPS.md). They are still sent so a later engine
+-- that binds them needs no change here, and the skip is logged once. Xiao's first-person height (RS-84) goes with the ally rules.
 E.constants = E.constants or {}
 function E.set_constants(tbl)
   for k, v in pairs(tbl) do E.constants[k] = v end
@@ -3983,16 +4001,16 @@ function E.set_constants(tbl)
   if r == nil then
     E.log("warn", "game.constants_set refused: " .. tostring(err and err.message))
   elseif type(r.ignored) == "table" and #r.ignored > 0 and not E.constants_ignored_logged then
-    -- keys the engine does not bind (fog_gate_frames, fog_gate_step, ungaga_throw_rate in the items branch): RS-30 / RS-31 do nothing
+    -- keys the engine does not bind (fog_gate_frames, fog_gate_step, ungaga_throw_rate): RS-30 / RS-31 do nothing
     E.constants_ignored_logged = true
-    E.log("info", "game.constants_set ignored: " .. table.concat(r.ignored, ", "))
+    E.log("info", "game.constants_set ignored: " .. table.concat(r.ignored, ", ") .. " (the engine does not bind them: Fog Gate and Ungaga's throw stay retail)")
   end
   return r, err
 end
 
 E.feature("game_constants", {"game.constants_set"}, function()
   local function apply()
-    E.set_constants({fog_gate_frames = 50, fog_gate_step = 30, ungaga_throw_rate = 44, funds_circle_multiplier = 1.5,
+    E.set_constants({fog_gate_frames = 50, fog_gate_step = 30, ungaga_throw_rate = 44,
                     trap_money_multiplier = 0.5, town_bgm_start_hour = 9.0, fishing_bite_radius = 2.0})
   end
   apply()
@@ -4103,11 +4121,15 @@ do
 -- RS-06..RS-10 Options, read from mod.json settings and re-applied when they change (settings.changed).
 --   fov              RS-06  Enhanced: PNACH 310-313 (projection 1.0 -> 0.875)           render.fov_scale_set / _clear (E1)
 --   no_beep          RS-07  Enhanced: PNACH 300-303 (low weapon HP beep)                audio.se_mute_set group (E2)
---   no_battle_music  RS-08  Enhanced: PNACH 305-308 (battle BGM switch off)             audio.se_mute_set group "battle_bgm" (E2)
+--   no_battle_music  RS-08  Enhanced: PNACH 305-308 (battle BGM switch off)             dungeons.battle_bgm_rule_set{crossfade = "last_floor_only"}
+--                                                                                       (the proximity crossfade and floor ambience off on every floor but the
+--                                                                                       last; music already playing keeps playing). An engine without it:
+--                                                                                       audio.se_mute_set group "battle_bgm" (E2, an approximation)
 --   no_attack_voices RS-09  Enhanced: ModWindow.cs:30-31, 359-374 (14 SE ids)           audio.se_mute_set ids (E2)
 --   mute_music       RS-10  Enhanced: ModWindow.cs:348-357, 539-557 (also forces no_battle_music)  audio.bgm_stop
 -- Contract used for E2 (ENGINE_OPS.md E2): se_mute_set{ids = {...}, groups = {...}} replaces this mod's whole mute set (either key
--- optional); se_mute_clear{} removes it. Groups: "low_weapon_hp_beep", "battle_bgm".
+-- optional); se_mute_clear{} removes it. Groups: "low_weapon_hp_beep", "attack_voices", "battle_bgm". The beep stays a group, the
+-- voices the 14 ids (both exist in every engine that has E2).
 -- "Mute all music" only takes effect from the next area, as in Enhanced ("only updates after changing area": it zeroes the format string
 -- the next area's music is loaded with, it never stops the current track): audio.bgm_stop runs on each scene / location change, not
 -- when the option is switched.
@@ -4122,10 +4144,15 @@ E.feature("options", function()
     if E.has("render.fov_scale_set") then
       if fov then E.call("render.fov_scale_set", {scale = 0.875}) else E.call("render.fov_scale_clear") end
     end
+    local no_battle = opt("no_battle_music") or opt("mute_music")      -- mute forces battle music off
+    local rule = E.has("dungeons.battle_bgm_rule_set")
+    if rule then
+      E.call("dungeons.battle_bgm_rule_set", {crossfade = no_battle and "last_floor_only" or "default"})
+    end
     if E.has("audio.se_mute_set") then
       local groups = {}
       if opt("no_beep") then groups[#groups + 1] = "low_weapon_hp_beep" end
-      if opt("no_battle_music") or opt("mute_music") then groups[#groups + 1] = "battle_bgm" end   -- mute forces battle music off
+      if no_battle and not rule then groups[#groups + 1] = "battle_bgm" end
       local ids = opt("no_attack_voices") and VOICES or nil
       if #groups == 0 and not ids then
         E.call("audio.se_mute_clear", {})
@@ -5389,9 +5416,10 @@ do
 -- in town/edit mode (CA:2836); E.town.on_map_change polls it (and takes map_no from game.world.location_changed when the
 -- engine adds it to the payload). Review town_shops findings 12-15.
 --
--- Engine shapes assumed (ENGINE_OPS E17/E18/E19, MapNo-keyed): event game.party.town_menu_select {character, map_no?};
---   party.town_menu_rule_set {allow, block_areas = MapNos, reset_on_map_change?}; party.town_ally_rules_set per-map
---   booleans, re-sent on each map change. Where the engine does not do something yet (the reset to Toan, the switch
+-- Engine shapes (merged engine, claude/engine-merged 167b5a7; plan/engine-docs/E18-E19.md): event game.party.town_menu_select
+--   {character, previous, area}; party.town_menu_rule_set {allow, block_areas = MapNos, reset_on_map_change?}; party.town_ally_rules_set
+--   one call with MapNo-keyed lists (skip_event_init_maps, event_blocks), no per-map re-sending. An engine whose rules take only the
+--   per-map booleans is still driven (see apply_rules). Where the engine does not do something yet (the reset to Toan, the switch
 --   while the menu is open) a Lua fallback works today and is a no-op once the engine does it.
 --
 -- Engine: party.town_menu_rule_set + event game.party.town_menu_select (E18), party.town_set_active, party.town_active,
@@ -5623,14 +5651,58 @@ E.feature("town_ally_rules", {"party.town_active", "party.town_ally_rules_set", 
   end)
   if not ok then E.log("warn", "town_ally_rules: native.event.run override not installed: " .. tostring(err and err.message)) end
 
-  -- E19 rules depend on the MapNo (event points and fishing are only gated in some maps), so they are set per map.
+  -- E19 rules (apply only while a character other than Toan walks; MapNo-keyed, so one call covers every map):
+  --   stairs = false              RS-73 ladders (PNACH 0x16C0A4 / 0x16C0B0)
+  --   fade_events = false         RS-73 cutscenes (0x17A24C / 0x17A27C = the walk's queued FadeOutToEvent events)
+  --   house_doors                 TQ-02 Georama houses open when complete or every part is collected
+  --   fishing = false             TQ-09 in MapNo 0, 1, 3 and 19 (FISHING_OFF) only, so it is the one field sent per map; the engine tells
+  --                               the mod through game.fishing.refused and town_text shows "Only {name1} is able to fish here."
+  --   xiao_fp_height = 5.0        RS-84 (retail 14; the engine keeps it in the xiao_fp_height constant, which is its only path)
+  --   skip_event_init_maps        RS-84 event points off at map init in 11, 13, 14, 33, 35, 37 (TC:393-401, EVENT_POINTS_OFF)
+  --   event_blocks                RS-73 talk events nopped inside Jibubu's, Bunbuku's and Basker's houses (any program: the PNACH
+  --                               nops the call itself). The interior names are inferred from the PNACH's interior ids 1, 2 and 7
+  --                               ("i0<town>h0<id>", like the engine's i04h04): unverified, a wrong name blocks nothing. Yaya's
+  --                               (only while a flag is off), the Joker door, the Yellow Drops bunny and the mayor door need a story
+  --                               flag id or a program number that is not known yet (GAPS.md); they stay in E.town.event_blocks
+  --                               for the native.event.run override above.
+  local ENGINE_EVENT_BLOCKS = {
+    {map = 3, interior = "i04h01"},      -- Jibubu (Muska Racka interior 1)
+    {map = 1, interior = "i02h02"},      -- Bunbuku (Matataki interior 2)
+    {map = 2, interior = "i03h07"},      -- Basker's item menu (Queens interior 7)
+  }
+  local function sorted_keys(set)
+    local out = {}
+    for k in pairs(set) do out[#out + 1] = k end
+    table.sort(out)
+    return out
+  end
+  local mode = nil     -- "map" (the one-call rules) or "legacy" (an engine whose E19 takes per-map booleans only)
+
+  -- The rules replace each other (one set per mod), so the whole set is sent again on every map change: only `fishing` varies by MapNo.
   local function apply_rules(map_no)
-    if type(map_no) ~= "number" then return end
+    local known = type(map_no) == "number"
+    local fishing = not (known and FISHING_OFF[map_no])
+    if mode ~= "legacy" then
+      local res, e = E.call("party.town_ally_rules_set", {
+        stairs = false,
+        fade_events = false,
+        fishing = fishing,
+        house_doors = "complete_or_parts",     -- incl. Enhanced's 5-part exceptions (Claude's house MapNo 0 h4, Cacao's 1 h1)
+        xiao_fp_height = XIAO_FP_HEIGHT,
+        skip_event_init_maps = sorted_keys(EVENT_POINTS_OFF),
+        event_blocks = ENGINE_EVENT_BLOCKS,
+      })
+      if res then mode = "map"; return end
+      if mode == "map" then E.log("warn", "town_ally_rules: rules not set: " .. tostring(e and e.message)); return end
+      E.log("info", "town_ally_rules: this engine takes only the per-map rules (" .. tostring(e and e.message) .. ")")
+      mode = "legacy"
+    end
+    if not known then return end
     local res, e = E.call("party.town_ally_rules_set", {
       stairs = false,
       event_points = not EVENT_POINTS_OFF[map_no],
-      fishing = not FISHING_OFF[map_no],
-      house_doors = "complete_or_parts",     -- incl. Enhanced's 5-part exceptions (Claude's house MapNo 0 h4, Cacao's 1 h1)
+      fishing = fishing,
+      house_doors = "complete_or_parts",
       xiao_fp_height = XIAO_FP_HEIGHT,
     })
     if not res then E.log("warn", "town_ally_rules: rules not set: " .. tostring(e and e.message)) end
@@ -5647,14 +5719,20 @@ do
 -- Town clock (TQ-24). Enhanced: TownCharacter.cs:1371-1385 CheckClockAdvancement, called once a few frames into an area
 -- (TownCharacter.cs:595-615): in areas 23 (Yellow Drops), 40 and 38 (Dark Heaven) the clock is switched on
 -- (0x203A3920 = 0) and given the current time (0x21CD4310 -> 0x202A28F4). Engine E17 world.clock_areas_set runs the
--- town clock in those areas for as long as the mod is loaded. (Area 40 is in the C#: PLAN_REVIEW row 7.)
+-- town clock in those areas for as long as the mod is loaded, with the PNACH's fixed lighting and full-volume music there. (Area 40 is in the C#: PLAN_REVIEW row 7.)
 -- These numbers are MapNos (world.get().map_no), not world.get().area_id, which is the last dungeon (review finding 20).
 -- The shop day check of TQ-24 is in shops_stock.lua.
 
 E.feature("town_clock", {"world.clock_areas_set"}, function(E)
   local AREAS = {23, 38, 40}
-  local ok, err = E.call("world.clock_areas_set", {areas = AREAS})
-  if not ok then E.log("warn", "town_clock: clock areas not set: " .. tostring(err and err.message)) end
+  -- RS-78 (PNACH 0x17DF08, 0x17B898, 0x171518): with the flag set the lighting and sky there read a constant instead of the clock
+  -- and the BGM plays at full volume all day: fixed_lighting (light_time left out: the PNACH's float is about 0) and full_bgm.
+  local ok, err = E.call("world.clock_areas_set", {areas = AREAS, fixed_lighting = true, full_bgm = true})
+  if not ok then
+    -- an engine from before the fixed-lighting / full-BGM fields refuses the unknown ones: the clock alone still runs
+    ok, err = E.call("world.clock_areas_set", {areas = AREAS})
+    if not ok then E.log("warn", "town_clock: clock areas not set: " .. tostring(err and err.message)) end
+  end
 end)
 
 end
@@ -5666,10 +5744,10 @@ do
 --   and the Demon Shaft visit count (0x21CE70A0) is raised to 1 if 0; DemonShaftUnlockCheck sets that count back to 0
 --   while the world map is open and the flag is still 0, so Demon Shaft stays locked until the game is cleared.
 --   After the credits the save menu is forced open.
--- Here: the credits are a map_no of -1 in game.world.location_changed, which needs the engine to add map_no to that payload
---   (E18/E19 ask, review finding 21): world.get fails or answers a dungeon number 0..6 then (map_no exists only for
---   MapNo >= 0), so area_id can never be -1, and debug.inspect is not permitted to the mod. Until then the flag is not set. E.flag("game_cleared") records it
---   (E.town.game_cleared() reads it for the cheat module, which must not unlock Demon Shaft before). The visit-count lock
+-- Here: world.get().game_cleared is the game's own GameClearFlag (set by the ending's save, memcard.cpp; a config word, so it
+--   also reads true on a later save of the same install). It is polled (once a second and on every scene entry); the first time it
+--   reads true the per-save flag E.flag("game_cleared") is set (E.town.game_cleared() reads it for the cheat module, which must not
+--   unlock Demon Shaft before). An engine without the field (older world.get) never sets the flag. The visit-count lock
 --   needs the native story value id behind 0x21CE70A0, which is not known: DEMON_SHAFT_VISIT stays nil (verify in
 --   game); with an id it is written 0 until cleared and 1 at the credits (world.story_value_set).
 -- Native already: Chronicle's world map shows Demon Shaft only after the game is cleared, so the lock matters only if a
@@ -5683,7 +5761,6 @@ E.town = E.town or {}
 E.feature("town_credits", function(E)
   local DEMON_SHAFT_VISIT = nil          -- story value id, verify in game
   local JIBUBU = nil                     -- {map_id = ?, flag_id = ?}, verify in game
-  local CREDITS_MAP = -1                 -- TownCharacter.cs:1879
 
   function E.town.game_cleared() return E.flag("game_cleared", false) == true end
 
@@ -5702,10 +5779,16 @@ E.feature("town_credits", function(E)
     end
   end
 
+  -- world.get().game_cleared: true once the ending has been saved (TownCharacter.cs:1877-1916, the credits).
+  local function check()
+    if E.in_game and not E.in_game() then return end       -- the title, or a load not yet entered: E.state is not that game's yet
+    local w = E.world()
+    if type(w) == "table" and w.game_cleared == true then credits() end
+  end
+
   -- A map was entered (MapNo from the poll in town_allies.lua or the event payload).
   local function entered(map_no)
-    if map_no == CREDITS_MAP then credits()
-    elseif map_no == 3 and JIBUBU then
+    if map_no == 3 and JIBUBU then
       E.call("world.map_flag_set", {map_id = JIBUBU.map_id, flag_id = JIBUBU.flag_id, value = true})
     else
       lock()
@@ -5713,8 +5796,11 @@ E.feature("town_credits", function(E)
   end
 
   E.on("game.world.location_changed", function(ev)
+    check()
     if type(ev.map_no) == "number" then entered(ev.map_no) else lock() end
   end)
+  E.on("game.scene.entered", check)
+  E.every(E.ms(1000), check)
   E.town.on_map_change(function(new) if new ~= nil then entered(new) end end)
 
   E.town.credits_config = function(visit, jibubu) DEMON_SHAFT_VISIT = visit; JIBUBU = jibubu end
@@ -6256,9 +6342,10 @@ do
 -- low byte of flags, effect2 (set 2) -> high byte of flags (Weapons.cs:3589-3590 offsets 0x744/0x745 = flags +0x38/+0x39),
 -- buildup (8 bytes at +0x3C) -> buildup_mask0 (bytes 0-3) / buildup_mask1 (bytes 4-7), synth3/synth4 -> `hole`.
 -- Sockets: the game reads hole[i] only (hole_num is unused by src/game), and definition_set takes the whole 6-entry hole[]
--- array (weapons.get does not return it), so the retail arrays (itemdata.cpp:1220) are written with the extra socket set:
--- E.data.weapon_holes. TODO: switch to read-modify-write of bytes 2-3 / 3-4 when weapons.get returns hole[].
--- NOT expressible: weapons.stats_set has no level field yet (PW-10, the Synth Sphere feature stays off until it does).
+-- array. weapons.get returns that array (`hole`, 6 socket bytes), so the extra socket is a read-modify-write of it (byte 2 for
+-- "synth3", byte 3 for "synth4", 0-based). An engine whose weapons.get has no `hole` gets the retail arrays (itemdata.cpp:1220) with
+-- the extra socket set: E.data.weapon_holes.
+-- PW-10 (Synth Sphere +5) needs weapons.stats_set `level` (1..99); the feature probes for it (W.level_supported).
 
 local W = E.wx
 local defn = W.defn
@@ -6280,7 +6367,8 @@ local function load_state(id)
     durability = d.stats.durability, attack = d.stats.attack, endurance = d.stats.endurance, speed = d.stats.speed,
     magic = d.stats.magic, attack_max = d.stat_caps and d.stat_caps.attack, magic_max = d.stat_caps and d.stat_caps.magic,
     elem = copy(d.elements or {0, 0, 0, 0, 0}), vs = copy(d.monster_effectiveness or {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}),
-    flags = (d.flags or 0) & 0x7FFF, hole = nil, m0 = masks[1] or 0, m1 = masks[2] or 0,
+    flags = (d.flags or 0) & 0x7FFF, hole = nil, base_hole = type(d.hole) == "table" and #d.hole == 6 and copy(d.hole) or nil,
+    m0 = masks[1] or 0, m1 = masks[2] or 0,
   }
 end
 
@@ -6300,7 +6388,13 @@ local function apply_row(st, row, value)
   elseif MON[f] then st.vs[MON[f]] = value
   elseif f == "effect" then st.flags = (st.flags & 0xFF00) | (value & 0xFF)
   elseif f == "effect2" then st.flags = (st.flags & 0x00FF) | ((value & 0xFF) << 8)
-  elseif f == "synth3" or f == "synth4" then st.hole = copy(E.data.weapon_holes[f])
+  elseif f == "synth3" or f == "synth4" then
+    if st.base_hole then
+      st.hole = st.hole or copy(st.base_hole)
+      st.hole[f == "synth3" and 3 or 4] = 1                  -- Weapons.cs:3347-3386 hole[2] = 1, :3540 hole[3] = 1 (0-based)
+    else
+      st.hole = copy(E.data.weapon_holes[f])
+    end
   elseif f == "buildup" then write_buildup(st, row.sub or 0, WIDTH[w] or 2, value)
   else return false end
   return true

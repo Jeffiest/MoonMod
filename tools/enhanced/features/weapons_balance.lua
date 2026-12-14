@@ -6,9 +6,10 @@
 -- low byte of flags, effect2 (set 2) -> high byte of flags (Weapons.cs:3589-3590 offsets 0x744/0x745 = flags +0x38/+0x39),
 -- buildup (8 bytes at +0x3C) -> buildup_mask0 (bytes 0-3) / buildup_mask1 (bytes 4-7), synth3/synth4 -> `hole`.
 -- Sockets: the game reads hole[i] only (hole_num is unused by src/game), and definition_set takes the whole 6-entry hole[]
--- array (weapons.get does not return it), so the retail arrays (itemdata.cpp:1220) are written with the extra socket set:
--- E.data.weapon_holes. TODO: switch to read-modify-write of bytes 2-3 / 3-4 when weapons.get returns hole[].
--- NOT expressible: weapons.stats_set has no level field yet (PW-10, the Synth Sphere feature stays off until it does).
+-- array. weapons.get returns that array (`hole`, 6 socket bytes), so the extra socket is a read-modify-write of it (byte 2 for
+-- "synth3", byte 3 for "synth4", 0-based). An engine whose weapons.get has no `hole` gets the retail arrays (itemdata.cpp:1220) with
+-- the extra socket set: E.data.weapon_holes.
+-- PW-10 (Synth Sphere +5) needs weapons.stats_set `level` (1..99); the feature probes for it (W.level_supported).
 
 local W = E.wx
 local defn = W.defn
@@ -30,7 +31,8 @@ local function load_state(id)
     durability = d.stats.durability, attack = d.stats.attack, endurance = d.stats.endurance, speed = d.stats.speed,
     magic = d.stats.magic, attack_max = d.stat_caps and d.stat_caps.attack, magic_max = d.stat_caps and d.stat_caps.magic,
     elem = copy(d.elements or {0, 0, 0, 0, 0}), vs = copy(d.monster_effectiveness or {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}),
-    flags = (d.flags or 0) & 0x7FFF, hole = nil, m0 = masks[1] or 0, m1 = masks[2] or 0,
+    flags = (d.flags or 0) & 0x7FFF, hole = nil, base_hole = type(d.hole) == "table" and #d.hole == 6 and copy(d.hole) or nil,
+    m0 = masks[1] or 0, m1 = masks[2] or 0,
   }
 end
 
@@ -50,7 +52,13 @@ local function apply_row(st, row, value)
   elseif MON[f] then st.vs[MON[f]] = value
   elseif f == "effect" then st.flags = (st.flags & 0xFF00) | (value & 0xFF)
   elseif f == "effect2" then st.flags = (st.flags & 0x00FF) | ((value & 0xFF) << 8)
-  elseif f == "synth3" or f == "synth4" then st.hole = copy(E.data.weapon_holes[f])
+  elseif f == "synth3" or f == "synth4" then
+    if st.base_hole then
+      st.hole = st.hole or copy(st.base_hole)
+      st.hole[f == "synth3" and 3 or 4] = 1                  -- Weapons.cs:3347-3386 hole[2] = 1, :3540 hole[3] = 1 (0-based)
+    else
+      st.hole = copy(E.data.weapon_holes[f])
+    end
   elseif f == "buildup" then write_buildup(st, row.sub or 0, WIDTH[w] or 2, value)
   else return false end
   return true

@@ -2,22 +2,26 @@
 -- engine adapters, field for field: the field whitelists, types, ranges, refusals and error texts. A stub that accepted any
 -- argument let N-2, N-3, N-4, N-5 and the N-8 cases pass; these refuse what the engine refuses.
 --
--- SOURCES (copied 2026-12-14; refresh by re-reading the named function in each tree and diffing against the check here):
---   shipped  src/DC_Web                c9b0306                     port/src/moonmod/{chronicle_adapter,lua_runtime,audio_api}.cpp,
---                                                                  include/moonmod/combat_formula.hpp
---   combat   src/DC_Web-combat         7dfb235 + working tree      chronicle_adapter.cpp: QueryEntities, SetEntityStats, SetEntityScale,
---            (the working tree moves the all-slots filter into QueryEntities)  AddMonsterStatus, DamageCombatEnemy, TintMonster, DamageNumber,
---                                                                  SetOrbDamage, SetChests, SetCircles, GetCircles, SetClownRewards, GetChests,
---                                                                  LimitZone, LeaveDungeon, ReturnToTitle, SetDeepestFloor, SetFountainHeal,
---                                                                  SetBoneDoorRule, GetPadWord, OpenMessageBox, GetPlayerState, game.* events
---   items    src/DC_Web-items          a5f2fb0 + working tree      port/src/moonmod/engine_ops_moonmod.cpp (all of it: fov, se_mute, caps,
---                                                                  constants, definition_set, attachments, storage, element_set, weapon_runtime,
---                                                                  game.save.* events) and chronicle_adapter.cpp (SetShopPrice 0..65535,
---                                                                  SetEntityScale 0.05, weapons.stats_set level, definition_set hole, selected,
---                                                                  best_elem / active_element, player_distance)
---   town     src/DC_Web-town           5289a43 + working tree      chronicle_adapter.cpp: TalkOverrideSet, TalkOptionAdd, TownMenuRuleSet,
---                                                                  TownAllyRulesSet, ClockAreasSet, FishingPointsAdd, FishingWeightsSet
---                                                                  (also fishing.points_multiplier_set), FishingVisibleSet, game.npc.* events
+-- SOURCES (refreshed 2026-12-14 from the merged engine; refresh by re-reading the named function in the tree and diffing it against the check here):
+--   merged   src/DC_Web-combat         claude/engine-merged 167b5a7   port/src/moonmod/{chronicle_adapter,engine_ops_moonmod,lua_runtime,audio_api}.cpp,
+--                                                                  include/moonmod/combat_formula.hpp, game/memorycardaccess.cpp (save events)
+--   It holds the three earlier branches, whose checks this file was first copied from (and whose numbers stay valid):
+--     shipped  src/DC_Web                c9b0306
+--     combat   (DC_Web-combat 7dfb235)  QueryEntities, SetEntityStats, SetEntityScale, AddMonsterStatus, DamageCombatEnemy, TintMonster, DamageNumber,
+--                                        SetOrbDamage, SetChests, SetCircles, GetCircles, SetClownRewards, GetChests, LimitZone, LeaveDungeon,
+--                                        ReturnToTitle, SetDeepestFloor, SetFountainHeal, SetBoneDoorRule, SetBattleBgmRule, GetPadWord,
+--                                        OpenMessageBox, GetPlayerState, ReadFloorEditHead, game.* events
+--     items    (DC_Web-items a5f2fb0)    engine_ops_moonmod.cpp (fov, se_mute, caps, constants, definition_set, attachments, storage, element_set,
+--                                        weapon_runtime), SetShopPrice 0..65535, SetEntityScale 0.05, weapons.stats_set level, definition_set hole,
+--                                        best_elem / active_element, player_distance, game.save.* events (MoonModNoteSave: "auto" for the autosave)
+--     town     (DC_Web-town 5289a43)     TalkOverrideSet, TalkOptionAdd, TownMenuRuleSet, TownAllyRulesSet, ClockAreasSet, FishingPointsAdd,
+--                                        FishingWeightsSet (also fishing.points_multiplier_set), FishingVisibleSet, FishingBiteDistanceSet,
+--                                        TownBgmSilentEndSet, game.npc.* events, world.get game_cleared
+-- Changed by the merged branch (found when this file was regenerated): entities.set_stats refuses a bad item_resist / gold_drop_chance / anger_frames
+-- / poison on its own (reported in `refused`, the rest of the call applies) and anger_frames is the raw word 0..2147483647; the floor edits
+-- (chests_set, circles_set) refuse an empty list and take up to 160 chests; xiao_fp_height, town_bgm_start_hour and fishing_bite_radius are one
+-- storage whether set with game.constants_set or with party.town_ally_rules_set / world.town_bgm_silent_end_set / fishing.bite_distance_set;
+-- trap_money_multiplier wins over funds_circle_multiplier; dungeons.battle_bgm_rule_set exists; entities.query{all=true} skips empty slots.
 -- The numbers below are the engine's. If an engine branch changes a range, change it here and let the tests tell what breaks.
 --
 -- How the Lua reaches the engine matters and is modelled (lua_runtime.cpp ReadApiJson): the arguments arrive as an array; a
@@ -37,10 +41,8 @@
 local Stubs = {}
 
 Stubs.sources = {
+  merged = "claude/engine-merged 167b5a7",
   shipped = "c9b0306",
-  combat = "7dfb235 + working tree",
-  items = "a5f2fb0 + working tree",
-  town = "5289a43 + working tree",
 }
 
 -- Argument helpers (the engine's JSON view of Lua values) -----------------------------------------------------------------------
@@ -110,6 +112,7 @@ local function monster_handle(v)
 end
 
 local ITEM_ATTACH_START, ITEM_DUNGEON_START, ITEM_WEAPON_START, ITEM_WEAPON_END = 81, 132, 257, 377
+local DNG_BOX_MAX = 160          -- dungeonmap.hpp (PORT build: the chests of a floor)
 
 -- The checks -------------------------------------------------------------------------------------------------------------------
 -- C[path](nargs, a, ...) -> nil when the engine accepts, else code, message.
@@ -294,6 +297,34 @@ end
 C["weapons.attachments_get"] = function(n, a)
   if n ~= 1 or not is_obj(a) then return invalid("expected {id = weapon_id, character = optional character_id, slot = optional 0-10}") end
 end
+-- weapons.stats_set (SetWeaponStats): the selector is id / character / slot; at least one stat; `level` (1..99) is the items branch's.
+local STATS_FIELDS = set_of("id", "character", "slot", "attack", "endurance", "speed", "magic", "durability", "elem", "vs_monster", "flags", "level")
+local STATS_STATS = {"attack", "endurance", "speed", "magic", "durability", "elem", "vs_monster", "flags", "level"}
+C["weapons.stats_set"] = function(n, a)
+  if n ~= 1 or not is_obj(a) then
+    return invalid("expected {id = weapon_id, character = optional character_id, slot = optional 0-10, attack?, endurance?, speed?, magic?, durability?, elem?, vs_monster?, flags?}")
+  end
+  local bad = unknown_field(a, STATS_FIELDS)
+  if bad then return invalid("unsupported weapon stat field '" .. tostring(bad) .. "'") end
+  local any = false
+  for _, k in ipairs(STATS_STATS) do if a[k] ~= nil then any = true end end
+  if not any then return invalid("at least one weapon stat must be supplied") end
+  if a.slot ~= nil and not int_in(a.slot, 0, 10) then return invalid("slot must be an integer from 0 to 10") end   -- FindOwnedChronicleWeapon, before the stats
+  for _, k in ipairs({"attack", "endurance", "speed", "magic", "durability"}) do
+    if a[k] ~= nil and not int_in(a[k], 0, 32767) then return invalid(k .. " must be an integer from 0 to 32767") end
+  end
+  local function bytes(k, len, text)
+    if a[k] == nil then return end
+    if not is_arr(a[k]) or #a[k] ~= len or count(a[k]) ~= len then return invalid(text) end
+    for i = 1, len do if not int_in(a[k][i], 0, 127) then return invalid(text) end end
+  end
+  local c, m = bytes("elem", 5, "elem must be an array of five integers from 0 to 127")
+  if c then return c, m end
+  c, m = bytes("vs_monster", 10, "vs_monster must be an array of ten integers from 0 to 127")
+  if c then return c, m end
+  if a.flags ~= nil and not int_in(a.flags, 0, 65535) then return invalid("flags must be an integer from 0 to 65535") end
+  if a.level ~= nil and not int_in(a.level, 1, 99) then return invalid("level must be an integer from 1 to 99") end
+end
 C["shops.set_price"] = function(n, a, ctx)
   local max = ctx and ctx.price_max or 65535
   if n ~= 1 or not is_obj(a) or a.item_id == nil or (a.buy_price == nil and a.sell_price == nil) then
@@ -307,6 +338,19 @@ end
 -- COMBAT chronicle_adapter.cpp ----------------------------------------------------------------------------------------------
 local MONSTER_FIELDS = set_of("entity", "hp", "max_hp", "defense", "reward_exp", "reward_money", "drop_item", "damage_scale", "hit_reach",
   "hit_share", "vulnerable", "item_resist", "gold_drop_chance", "anger_frames", "poison")
+-- SetEntityStats: a bad item_resist / gold_drop_chance / anger_frames / poison is NOT an error: it is left out, named in `refused`, and the
+-- other fields of the call still apply. A check returns (nil, nil, refused) for that; wrap_check strips those fields from the arguments the
+-- handler gets and adds `refused` (an object, empty when nothing was refused) to a table result.
+local function refused_stats(a)
+  local refused = {}
+  if a.item_resist ~= nil and not int_in(a.item_resist, 0, 100) then refused.item_resist = "must be 0..100" end
+  if a.gold_drop_chance ~= nil and not int_in(a.gold_drop_chance, 0, 100) then refused.gold_drop_chance = "must be 0..100" end
+  if a.anger_frames ~= nil and not int_in(a.anger_frames, 0, 2147483647) then
+    refused.anger_frames = "must be an integer 0..2147483647 (the raw anger word)"
+  end
+  if a.poison ~= nil and type(a.poison) ~= "boolean" then refused.poison = "must be true or false" end
+  return refused
+end
 C["entities.set_stats"] = function(n, a)
   if n ~= 1 or not is_obj(a) or a.entity == nil then
     return invalid("expected {entity = generation_checked_handle, hp?, max_hp?, defense?, reward_exp?, reward_money?, drop_item?, damage_scale?, hit_reach?, hit_share?, vulnerable?, item_resist?, gold_drop_chance?, anger_frames?, poison?}")
@@ -318,10 +362,6 @@ C["entities.set_stats"] = function(n, a)
   if a.hit_reach ~= nil and not num_in(a.hit_reach, 0, 200) then return invalid("hit_reach must be from 0 to 200 game units") end
   if a.hit_share ~= nil and type(a.hit_share) ~= "boolean" then return invalid("hit_share must be true or false") end
   if a.vulnerable ~= nil and type(a.vulnerable) ~= "boolean" then return invalid("vulnerable must be true or false") end
-  if (a.item_resist ~= nil and not int_in(a.item_resist, 0, 100)) or (a.gold_drop_chance ~= nil and not int_in(a.gold_drop_chance, 0, 100))
-     or (a.anger_frames ~= nil and not int_in(a.anger_frames, 0, 36000)) or (a.poison ~= nil and type(a.poison) ~= "boolean") then
-    return invalid("item_resist and gold_drop_chance are 0..100, anger_frames 0..36000, poison true or false")
-  end
   if (a.hp ~= nil and not int_in(a.hp, 1, 1000000)) or (a.max_hp ~= nil and not int_in(a.max_hp, 1, 1000000))
      or (a.defense ~= nil and not int_in(a.defense, 0, 32767)) or (a.reward_exp ~= nil and not int_in(a.reward_exp, 0, 32767))
      or (a.reward_money ~= nil and not int_in(a.reward_money, 0, 2147483647))
@@ -331,6 +371,7 @@ C["entities.set_stats"] = function(n, a)
   if a.drop_item ~= nil and a.drop_item ~= -1 and a.drop_item < ITEM_ATTACH_START then
     return invalid("drop_item must be -1 or a valid built-in attachment, key, consumable, or weapon number")
   end
+  return nil, nil, refused_stats(a)
 end
 C["entities.scale_set"] = function(n, a)
   if n ~= 1 or not is_obj(a) or a.entity == nil or a.scale == nil then
@@ -466,7 +507,7 @@ local function floor_edit_head(n, a, list_key)
   local usage = "expected {back_floor = false, now = false, " .. list_key .. " = {...}}"
   if n ~= 1 or not is_obj(a) then return invalid(usage) end
   if unknown_field(a, set_of("back_floor", "now", list_key)) then return invalid(usage) end
-  if not is_arr(a[list_key]) or #a[list_key] > 64 then return invalid(usage) end
+  if not is_arr(a[list_key]) or #a[list_key] > DNG_BOX_MAX then return invalid(usage) end    -- empty (an object in JSON) is refused too
   if a.back_floor ~= nil and type(a.back_floor) ~= "boolean" then return invalid(usage) end
   if a.now ~= nil and type(a.now) ~= "boolean" then return invalid(usage) end
 end
@@ -477,7 +518,7 @@ C["dungeons.chests_set"] = function(n, a)
   for _, e in ipairs(a.chests) do
     if not is_obj(e) then return invalid("each chest is {index, item?, large?, trap?}") end
     if unknown_field(e, set_of("index", "item", "large", "trap")) then return invalid("a chest takes index, item, large and trap") end
-    if not int_in(e.index, 0, 63) or seen[e.index] then return invalid("index must be a chest number (dungeons.chests_get), each once") end
+    if not int_in(e.index, 0, DNG_BOX_MAX - 1) or seen[e.index] then return invalid("index must be a chest number (dungeons.chests_get), each once") end
     seen[e.index] = true
     if e.item ~= nil and (not int_in(e.item, 0, ITEM_WEAPON_END - 1) or e.item < ITEM_ATTACH_START) then
       return invalid("item must be a native attachment, consumable, key or weapon number")
@@ -522,6 +563,10 @@ end
 C["dungeons.bone_door_rule_set"] = function(n, a)
   if n ~= 1 or not is_obj(a) or count(a) ~= 1 or type(a.open_with) ~= "string" then return invalid("expected {open_with = \"square\" or \"default\"}") end
   if a.open_with ~= "square" and a.open_with ~= "default" then return invalid("open_with is \"square\" or \"default\"") end
+end
+C["dungeons.battle_bgm_rule_set"] = function(n, a)
+  if n ~= 1 or not is_obj(a) or count(a) ~= 1 or type(a.crossfade) ~= "string" then return invalid("expected {crossfade = \"last_floor_only\" or \"default\"}") end
+  if a.crossfade ~= "last_floor_only" and a.crossfade ~= "default" then return invalid("crossfade is \"last_floor_only\" or \"default\"") end
 end
 C["dungeons.leave"] = no_arguments("dungeons.leave")
 C["game.return_to_title"] = no_arguments("game.return_to_title")
@@ -671,6 +716,18 @@ local function weights_check(path) return function(n, a)
 end end
 C["fishing.weights_set"] = weights_check("fishing.weights_set")
 C["fishing.points_multiplier_set"] = weights_check("fishing.points_multiplier_set")   -- the same handler (FishingWeightsSet)
+C["fishing.bite_distance_set"] = function(n, a)
+  if n ~= 1 or not is_obj(a) or unknown_field(a, set_of("distance")) or a.distance == nil or type(a.distance) ~= "number" then
+    return invalid("fishing.bite_distance_set expects {distance}")
+  end
+  if not num_in(a.distance, 0.25, 8.0) then return invalid("distance must be from 0.25 through 8") end
+end
+C["world.town_bgm_silent_end_set"] = function(n, a)
+  if n ~= 1 or not is_obj(a) or unknown_field(a, set_of("hour")) or a.hour == nil or type(a.hour) ~= "number" then
+    return invalid("world.town_bgm_silent_end_set expects {hour}")
+  end
+  if not num_in(a.hour, 4.0, 12.0) then return invalid("hour must be from 4 through 12") end
+end
 C["fishing.visible_set"] = function(n, a)
   if n ~= 1 or not is_obj(a) or unknown_field(a, set_of("area", "visible")) then return invalid("fishing.visible_set expects {area, visible}") end
   if not int_in(a.area, 0, 99) then return invalid("area must be a map number from 0 through 99") end
@@ -796,7 +853,29 @@ end
 D["scripts.override"] = function(X, a, fn) X.overrides = X.overrides or {}; X.overrides[a.id] = fn; return {id = a.id, installed = true} end
 D["world.clock_areas_set"] = function(X, a) X.clock = a; return {areas = a.areas} end
 D["party.town_menu_rule_set"] = function(X, a) X.menu_rule = a.allow and a or nil; return {allow = a.allow, block_areas = a.block_areas or {}} end
-D["party.town_ally_rules_set"] = function(X, a) X.ally_rules = next(a) and a or nil; return {set = next(a) ~= nil} end
+-- the engine keeps xiao_fp_height, town_bgm_start_hour and fishing_bite_radius in the one constants storage, whichever op writes them
+local function constant_write(X, name, value)
+  X.constants = X.constants or {}
+  X.constants[name] = value
+  if next(X.constants) == nil then X.constants = nil end
+end
+D["party.town_ally_rules_set"] = function(X, a)
+  constant_write(X, "xiao_fp_height", nil)             -- the previous rules' value goes, the new ones' (if any) is written below
+  X.ally_rules = next(a) and a or nil
+  if next(a) and a.xiao_fp_height then constant_write(X, "xiao_fp_height", a.xiao_fp_height) end
+  return {set = next(a) ~= nil}
+end
+D["world.town_bgm_silent_end_set"] = function(X, a)
+  X.bgm_hour = a.hour
+  constant_write(X, "town_bgm_start_hour", a.hour ~= 11 and a.hour or nil)      -- 11 is retail: it gives the hour back
+  return {hour = a.hour}
+end
+D["fishing.bite_distance_set"] = function(X, a)
+  X.bite_distance = a.distance
+  constant_write(X, "fishing_bite_radius", a.distance ~= 1 and a.distance or nil)
+  return {distance = a.distance}
+end
+D["dungeons.battle_bgm_rule_set"] = function(X, a) X.battle_bgm_rule = a.crossfade; return {crossfade = a.crossfade} end
 D["fishing.points_add"] = function(X, a) X.fishing_points = (X.fishing_points or 0) + a.amount; return {points = X.fishing_points} end
 local function weights(X, a) X.multiplier = a; return {multiplier = a.multiplier, except = a.except or {}} end
 D["fishing.weights_set"] = weights
@@ -876,9 +955,15 @@ local function wrap_check(path, fn, ctx)
   if not check then return fn end
   return function(...)
     local n = select("#", ...)
-    local code, msg = check(n, (...), ctx, select(2, ...))
+    local code, msg, refused = check(n, (...), ctx, select(2, ...))
     if code then return nil, {code = code, message = msg} end
-    return fn(...)
+    if type(refused) ~= "table" then return fn(...) end
+    -- fields the engine refuses on their own (entities.set_stats): the handler never sees them, the result names them
+    local a = {}
+    for k, v in pairs((...)) do if refused[k] == nil then a[k] = v end end
+    local r, err = fn(a, select(2, ...))
+    if type(r) == "table" and r.refused == nil then r.refused = refused end
+    return r, err
   end
 end
 

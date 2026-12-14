@@ -579,7 +579,7 @@ function F.new(opts)
   define("weapons.stats_set", function(a)
     -- patch 42509; the result shape is INFERRED ({id, character, slot, changed}).
     local w, who, slot = owned_or_err(a, {id = true, character = true, slot = true, attack = true, endurance = true, speed = true,
-      magic = true, durability = true, elem = true, vs_monster = true, flags = true}, "weapons.stats_set")
+      magic = true, durability = true, level = true, elem = true, vs_monster = true, flags = true}, "weapons.stats_set")
     if not w then return nil, slot end
     local changed = false
     for _, k in ipairs({"attack", "endurance", "speed", "magic", "durability"}) do
@@ -589,6 +589,11 @@ function F.new(opts)
         w[k] = a[k]
         if k == "durability" and w.durability_f > a[k] then w.durability_f = a[k] + 0.0 end   -- the current fraction is kept in the real op; simplified
       end
+    end
+    if a.level ~= nil then
+      if not is_int(a.level) or a.level < 1 or a.level > 99 then return invalid("level must be an integer from 1 to 99") end
+      if w.level ~= a.level then changed = true end
+      w.level = a.level
     end
     if a.elem ~= nil then
       if type(a.elem) ~= "table" or #a.elem ~= 5 then return invalid("elem takes five values") end
@@ -875,8 +880,12 @@ function F.new(opts)
     local r = {context = in_dun and "dungeon" or "georama", day = S.day, area_id = S.area_id or 0,
                map_id = in_dun and S.dungeon_id or (S.area_id or 0), dungeon_id = in_dun and S.dungeon_id or nil,
                floor_id = in_dun and S.floor or nil, map_no = S.context == "town" and (S.map_no or 0) or nil,
+               game_cleared = S.game_cleared == true,       -- the game's GameClearFlag (merged engine: always present)
                time = {fraction = S.time_fraction, native_time = S.time_fraction * 12, native_cycle_hours = 12}}
-    if in_dun then r.back_floor = S.back_floor; r.walking = true; r.room_count = 6; r.floor_seed = 1 end
+    if in_dun then
+      r.back_floor = S.back_floor; r.walking = true; r.room_count = 6; r.floor_seed = 1
+      r.paused = false; r.menu_open = false      -- paused: the pause screen only; menu_open: the pause / battle menu or a mod's menu (merged engine)
+    end
     return r
   end)
   define("world.set_time", function(a)
@@ -895,7 +904,12 @@ function F.new(opts)
             health = {current = m.hp, maximum = m.max_hp},
             combat = {defense = m.defense, reward_exp = m.exp, reward_money = m.money},
             status = {poison_frames = m.statuses.poison or 0, slow_frames = m.statuses.slow or 0, stun_frames = m.statuses.stun or 0},
-            position = deepcopy(m.position), native_model_id = m.native_model_id, mod_owned = false}
+            position = deepcopy(m.position), native_model_id = m.native_model_id, mod_owned = false,
+            state = m.hp <= 0 and 0 or (m.dormant and 1 or 2),
+            player_distance = (function() local p = S.player_pos
+              if not (p and m.position) then return nil end
+              local dx, dz = m.position.x - p.x, m.position.z - p.z
+              return math.sqrt(dx * dx + dz * dz) end)()}
   end
   local function read_handle(h)
     local s, g = tostring(h):match("^chronicle:monster:(%d+):(%d+)$")
@@ -931,7 +945,7 @@ function F.new(opts)
   define("entities.query", function(a)
     if a ~= nil then
       if type(a) ~= "table" then return invalid("expected no arguments or {type = 'monster'}") end
-      for k in pairs(a) do if k ~= "type" then return invalid("unsupported entity query filter") end end
+      for k in pairs(a) do if k ~= "type" and k ~= "all" then return invalid("unsupported entity query filter") end end
       if a.type ~= nil and a.type ~= "monster" then return invalid("Chronicle currently supports entities.query only for type 'monster'") end
     end
     if S.context ~= "dungeon" then return failed("no active dungeon entity state") end
@@ -940,7 +954,8 @@ function F.new(opts)
     table.sort(slots)
     for _, slot in ipairs(slots) do
       local m = S.monsters[slot]
-      if m.hp > 0 then list[#list + 1] = monster_json(m) end
+      -- default: awake and alive (state 2, hp > 0); all = true: every slot with a monster in it (dead and dormant too; empty slots skipped)
+      if (a and a.all == true and m.max_hp > 0) or (m.hp > 0 and not m.dormant) then list[#list + 1] = monster_json(m) end
     end
     return {type = "monster", supported_types = {"monster"}, count = #list, entities = list}
   end)

@@ -65,6 +65,16 @@ return function(T)
     return g, W
   end
 
+  -- weapons.get carries the 6-byte hole[]: the extra socket is a read-modify-write of it (merged engine)
+  do
+    local g, W = setup({ops = function(g, W)
+      W.defs[271].hole = {2, 1, 0, 0, 2, 0}      -- not the retail shape: a byte the mod must keep
+      W.defs[357].hole = {2, 1, 1, 0, 0, 9}
+    end})
+    T.deep_eq(W.defs[271].hole, {2, 1, 1, 0, 2, 0}, "Heaven's Cloud: byte 3 set, the other bytes read from weapons.get are kept")
+    T.deep_eq(W.defs[357].hole, {2, 1, 1, 1, 0, 9}, "Babel's Spear: byte 4 set, the sixth byte kept")
+  end
+
   -- PW-11..18 ------------------------------------------------------------------------------------------------------
   do
     local g, W = setup()
@@ -345,6 +355,91 @@ return function(T)
     eq((f(300, 100, 100, 100, 100, 100)), 350, "capped at 350")
     eq((f(99, 0, 1, 100, 100, 100)), 99, "total < 100: t//100 = 0 -> no boost")
     eq((f(250, 0, 30, 100, 100, 100)), 250 + math.floor(2 * 70.0), "t//100 = 2, 70% missing")
+  end
+
+  do -- Tall Hammer on the engine with player.weapon_runtime_set: the 0.05 scale floor, not 0.5
+    local g = setup({supports = {"player.weapon_runtime_set"}, ops = function(g) g.fake:engine_ops({"player.weapon_runtime_set"}) end})
+    dungeon_world(g, "goro", 324)
+    local m = g.fake:spawn_monster({hp = 50})
+    local h = g.fake:handle(m)
+    for _ = 1, 10 do g.fake:emit("game.enemy_hit", {attacker = "goro", native_weapon_id = 324, entity = h, damage = 5}) end
+    check(m.scale < 0.5 and math.abs(m.scale - (1.0 - 8 * 0.099915)) < 1e-6,
+      "RS-48 with the 0.05 floor the hits shrink past 0.5 to the C#'s ~0.2 (got " .. tostring(m.scale) .. ")")
+  end
+
+  do -- Inferno on the engine with player.weapon_runtime_set: the attack is sent, no multiplier formula
+    local sets, clears, formulas = {}, 0, 0
+    local g, W = setup({supports = {"combat.register_formula", "player.weapon_runtime_set", "player.weapon_runtime_clear", "weapons.attachments_get"},
+      ops = function(g, W)
+        g.fake:engine_ops({"player.weapon_runtime_set", "player.weapon_runtime_clear"}, {
+          ["player.weapon_runtime_set"] = function(a) sets[#sets + 1] = a.attack; return {attack = a.attack, base_attack = 0} end,
+          ["player.weapon_runtime_clear"] = function() clears = clears + 1; return {cleared = true} end})
+        g.fake:define_op("weapons.attachments_get", function() return {attachments = {}} end)
+        g.fake:define_op("combat.register_formula", function() formulas = formulas + 1; return {} end)
+      end})
+    dungeon_world(g, "goro", 329)            -- attack 40; Goro at full HP and thirst: no boost
+    g:tick(20)
+    eq(sets[#sets], 40, "RS-49 the live weapon's attack goes to player.weapon_runtime_set")
+    eq(formulas, 0, "...and no multiplier formula is registered")
+    local n = #sets
+    g:tick(20)
+    eq(#sets, n, "an unchanged attack is not sent again")
+    g.fake.s.weapons.goro[0].attack = 150; g.E.uncache()
+    g.fake.s.chars.goro.hp = 1
+    g:tick(20)
+    check(sets[#sets] > 150 and sets[#sets] <= 32767, "hurt: the attack rises (" .. tostring(sets[#sets]) .. ")")
+    g.fake.s.equipped.goro = nil
+    g.E.uncache()
+    g:tick(20)
+    eq(clears, 1, "unequipped: player.weapon_runtime_clear hands the attack back")
+  end
+
+  do -- Chronicle Sword: the engine's player_distance wins over the XZ distance
+    local dmg = {}
+    local g = setup({supports = {"effects.damage_number", "combat.damage"}, ops = function(g)
+      g.fake:define_op("combat.damage", function(a) dmg[#dmg + 1] = a; return {} end)
+      g.fake:define_op("effects.damage_number", function() return {} end)
+      g.fake:define_op("entities.tint", function() return {} end)
+    end})
+    g.fake.s.weapons.toan[0] = {item_no = 297, level = 1, attack = 1, endurance = 1, speed = 1, magic = 1, durability = 5, durability_f = 5.0, elements = {}, vs_monster = {}, flags = 0, experience = 0}
+    g.fake.s.equipped.toan = 0
+    local prim = g.fake:spawn_monster({hp = 100, position = {x = 10, y = 0, z = 0}})
+    local a = g.fake:spawn_monster({hp = 100, position = {x = 30, y = 0, z = 0}})     -- XZ d 30 (half), engine says 200 (20%)
+    local b = g.fake:spawn_monster({hp = 100, position = {x = 400, y = 0, z = 0}})    -- XZ 400 (none), engine says 100 (40%)
+    local orig = g.game.entities.query
+    g.fake:define_op("entities.query", function(q)
+      local r = orig(q)
+      for _, m in ipairs(r.entities) do
+        if m.entity_id == g.fake:handle(a) then m.player_distance = 200 elseif m.entity_id == g.fake:handle(b) then m.player_distance = 100 end
+      end
+      return r
+    end)
+    g.fake:emit("game.enemy_hit", {attacker = "toan", native_weapon_id = 297, entity = g.fake:handle(prim), damage = 50})
+    local by = {}
+    for _, d in ipairs(dmg) do by[d.entity] = d.amount end
+    eq(by[g.fake:handle(a)], 10, "RS-45 d = 200 from player_distance: floor(50 * 20 / 100), not the XZ half")
+    eq(by[g.fake:handle(b)], 20, "d = 100 from player_distance: hit although the XZ distance is 400")
+  end
+
+  do -- Mobius Ring: E9 release info with orb_ids
+    local orbs = {}
+    local g, W = setup({supports = {"combat.orb_damage_set"}, ops = function(g, W)
+      W.defs[341].instances = {{character = "ruby", slot = 0, equipped = true, stats = {magic = 10}}}
+      g.fake:define_op("combat.orb_damage_set", function(a) orbs[#orbs + 1] = a.damage; return {orbs = 1} end)
+    end})
+    dungeon_world(g, "ruby", 341)
+    g:emit("game.player.charge", {character = "ruby", level = 1, flash = true})
+    g:emit("game.player.charge", {character = "ruby", flash = false, released = true, orb_ids = {3, 4}})
+    g:tick(12)
+    eq(orbs[#orbs], 75, "RS-50 a release with orb_ids keeps writing the charged damage")
+    local n = #orbs
+    g:tick(12)
+    check(#orbs > n, "...repeatedly while the orbs fly")
+    g:emit("game.player.charge", {character = "ruby", level = 1, flash = true})
+    g:emit("game.player.charge", {character = "ruby", flash = false, released = true, orb_ids = {}})
+    n = #orbs
+    g:tick(12)
+    eq(#orbs, n, "a release with an empty orb_ids (cancelled charge) stops the window: nothing written")
   end
 
   do -- Hercules, Babel, Supernova, Star Breaker
