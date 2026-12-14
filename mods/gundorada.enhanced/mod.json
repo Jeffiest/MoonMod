@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "gundorada.enhanced",
   "name": "Dark Cloud Enhanced",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Gundorada Workshop (Enhanced Mod); MoonFactory port by Jeffiest",
   "description": "Dark Cloud Enhanced Mod v1.0.1 by Gundorada Workshop, ported one for one to MoonFactory: allies in town with new dialogue, side quests, champion enemies, new chest loot and shop slots, weapon rebalance and new weapon abilities, active Escape/Repair Powders, cheat codes and more. Some parts need a recent engine; they switch off on older ones.",
   "framework_api": 1,

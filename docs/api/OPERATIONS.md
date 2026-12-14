@@ -5,7 +5,7 @@
 Every operation in the `game.*` catalog and every event either port lists, read from the catalogs in the
 port patches. The chapters linked from each heading say how to use them; start at the [API overview](../API.md).
 
-- **381 operations** in 43 domains: 362 supported on Chronicle,
+- **426 operations** in 45 domains: 407 supported on Chronicle,
   176 on Chronicle Two, 161 on both.
 - Call one as `game.<domain>.<operation>(arguments)` or `moonmod.api.call("<domain>.<operation>", arguments)`.
 - **Permission** is what the mod's `mod.json` must list under `permissions`. A dash means none.
@@ -22,23 +22,25 @@ build supports. A few operations also depend on the build (`net.*` needs a netwo
 | --- | ---: | ---: | ---: | --- |
 | [`game.animations`](#gameanimations) | 9 | 9 | 3 | [assets.md](assets.md) |
 | [`game.api`](#gameapi) | 3 | 3 | 3 | [runtime.md](runtime.md) |
-| [`game.audio`](#gameaudio) | 8 | 8 | 3 | [assets.md](assets.md) |
-| [`game.characters`](#gamecharacters) | 6 | 6 | 4 | [player.md](player.md) |
-| [`game.combat`](#gamecombat) | 13 | 9 | 4 | [combat.md](combat.md) |
+| [`game.audio`](#gameaudio) | 10 | 10 | 3 | [assets.md](assets.md) |
+| [`game.characters`](#gamecharacters) | 8 | 8 | 4 | [player.md](player.md) |
+| [`game.combat`](#gamecombat) | 14 | 10 | 4 | [combat.md](combat.md) |
 | [`game.commands`](#gamecommands) | 3 | 3 | 3 | [runtime.md](runtime.md) |
 | [`game.compat`](#gamecompat) | 2 | 2 | 2 | [runtime.md](runtime.md) |
 | [`game.content`](#gamecontent) | 3 | 3 | 3 | [runtime.md](runtime.md) |
 | [`game.debug`](#gamedebug) | 3 | 3 | 3 | [runtime.md](runtime.md) |
-| [`game.dungeons`](#gamedungeons) | 58 | 56 | 10 | [dungeons.md](dungeons.md) |
+| [`game.dungeons`](#gamedungeons) | 70 | 68 | 10 | [dungeons.md](dungeons.md) |
 | [`game.economy`](#gameeconomy) | 3 | 3 | 3 | [player.md](player.md) |
-| [`game.effects`](#gameeffects) | 1 | 1 | 0 | [combat.md](combat.md) |
+| [`game.effects`](#gameeffects) | 2 | 2 | 0 | [combat.md](combat.md) |
 | [`game.entities`](#gameentities) | 10 | 10 | 5 | [combat.md](combat.md) |
 | [`game.events`](#gameevents) | 5 | 5 | 3 | [runtime.md](runtime.md) |
+| [`game.fishing`](#gamefishing) | 5 | 5 | 0 | [world.md](world.md) |
+| [`game.game`](#gamegame) | 3 | 3 | 0 | [runtime.md](runtime.md) |
 | [`game.georama`](#gamegeorama) | 15 | 12 | 12 | [georama.md](georama.md) |
 | [`game.info`](#gameinfo) | 1 | 1 | 1 | [runtime.md](runtime.md) |
-| [`game.input`](#gameinput) | 10 | 10 | 8 | [ui.md](ui.md) |
+| [`game.input`](#gameinput) | 11 | 11 | 8 | [ui.md](ui.md) |
 | [`game.inventions`](#gameinventions) | 3 | 0 | 3 | [items-weapons.md](items-weapons.md) |
-| [`game.items`](#gameitems) | 20 | 20 | 6 | [items-weapons.md](items-weapons.md) |
+| [`game.items`](#gameitems) | 24 | 24 | 6 | [items-weapons.md](items-weapons.md) |
 | [`game.localization`](#gamelocalization) | 2 | 2 | 2 | [runtime.md](runtime.md) |
 | [`game.locations`](#gamelocations) | 3 | 3 | 3 | [world.md](world.md) |
 | [`game.messages`](#gamemessages) | 4 | 4 | 0 | [online.md](online.md) |
@@ -46,12 +48,12 @@ build supports. A few operations also depend on the build (`net.*` needs a netwo
 | [`game.mods`](#gamemods) | 4 | 4 | 0 | [runtime.md](runtime.md) |
 | [`game.monsters`](#gamemonsters) | 6 | 6 | 0 | [combat.md](combat.md) |
 | [`game.net`](#gamenet) | 6 | 6 | 0 | [online.md](online.md) |
-| [`game.party`](#gameparty) | 10 | 10 | 4 | [player.md](player.md) |
+| [`game.party`](#gameparty) | 12 | 12 | 4 | [player.md](player.md) |
 | [`game.photos`](#gamephotos) | 3 | 0 | 3 | [world.md](world.md) |
 | [`game.physics`](#gamephysics) | 3 | 3 | 3 | [combat.md](combat.md) |
-| [`game.player`](#gameplayer) | 33 | 29 | 10 | [player.md](player.md) |
+| [`game.player`](#gameplayer) | 38 | 34 | 10 | [player.md](player.md) |
 | [`game.quests`](#gamequests) | 4 | 4 | 4 | [runtime.md](runtime.md) |
-| [`game.render`](#gamerender) | 14 | 14 | 6 | [ui.md](ui.md) |
+| [`game.render`](#gamerender) | 16 | 16 | 6 | [ui.md](ui.md) |
 | [`game.resources`](#gameresources) | 5 | 5 | 5 | [assets.md](assets.md) |
 | [`game.save`](#gamesave) | 15 | 15 | 4 | [runtime.md](runtime.md) |
 | [`game.scripts`](#gamescripts) | 7 | 7 | 7 | [runtime.md](runtime.md) |
@@ -60,9 +62,9 @@ build supports. A few operations also depend on the build (`net.*` needs a netwo
 | [`game.skills`](#gameskills) | 5 | 5 | 5 | [runtime.md](runtime.md) |
 | [`game.text`](#gametext) | 3 | 3 | 0 | [assets.md](assets.md) |
 | [`game.title`](#gametitle) | 3 | 3 | 0 | [world.md](world.md) |
-| [`game.ui`](#gameui) | 19 | 19 | 4 | [ui.md](ui.md) |
-| [`game.weapons`](#gameweapons) | 24 | 24 | 16 | [items-weapons.md](items-weapons.md) |
-| [`game.world`](#gameworld) | 18 | 18 | 10 | [world.md](world.md) |
+| [`game.ui`](#gameui) | 21 | 21 | 4 | [ui.md](ui.md) |
+| [`game.weapons`](#gameweapons) | 25 | 25 | 16 | [items-weapons.md](items-weapons.md) |
+| [`game.world`](#gameworld) | 20 | 20 | 10 | [world.md](world.md) |
 
 ## Operations
 
@@ -98,6 +100,8 @@ Written up in [assets.md](assets.md).
 
 | Operation | Permission | Phase | C1 | C2 | What it does |
 | --- | --- | --- | :-: | :-: | --- |
+| `audio.se_mute_set` | `game.write` | simulation | yes | – | Mute sound effects by number ({ids}) or group ({groups = low_weapon_hp_beep, attack_voices, battle_bgm}); replaces this mod's whole mute set. |
+| `audio.se_mute_clear` | `game.write` | simulation | yes | – | Unmute everything this mod muted. |
 | `audio.play` | `game.write` | simulation | yes | yes | Play a registered sound or music cue. |
 | `audio.stop` | `game.write` | simulation | yes | yes | Stop playback owned by this mod. |
 | `audio.register` | `content.register` | content | yes | yes | Register a supported audio resource. |
@@ -115,8 +119,10 @@ Written up in [player.md](player.md).
 | --- | --- | --- | :-: | :-: | --- |
 | `characters.list` | `game.read` | any | yes | yes | List character definitions and visible instances. |
 | `characters.get` | `game.read` | any | yes | yes | Read character stats, state, and stable handle. |
-| `characters.register` | `content.register` | content | yes | yes | Register a data-defined enemy or town villager (kind = 'npc'; native = true hooks the town's own resident). |
+| `characters.register` | `content.register` | content | yes | yes | Register a data-defined enemy or town villager (kind = 'npc'; native = true hooks the town's own resident, in any town or field map). |
 | `characters.villager_chat` | `game.write` | simulation | yes | – | Run a hooked town resident's own chat (a native npc of this mod), the next town frame that can. |
+| `characters.talk_override` | `game.write` | simulation | yes | – | {area, npc, text, once?}: the words a town resident says at their next talk, applied at once from a game.npc.talk handler; empty text clears. |
+| `characters.talk_option_add` | `game.write` | simulation | yes | – | {area, label}: a choice on the talk menu of the area's residents; choosing it publishes game.npc.option. |
 | `characters.register_playable` | `content.register` | content | yes | – | Register a playable character past the game's six (pack, portrait, the character he fights as); never in a save. |
 | `characters.spawn` | `game.write` | simulation | yes | yes | Spawn a registered character or enemy. |
 
@@ -135,6 +141,7 @@ Written up in [combat.md](combat.md).
 | `combat.heal` | `game.write` | simulation | yes | yes | Restore bounded health to a live native enemy. |
 | `combat.register_player_formula` | `game.write` | simulation | yes | – | Register an owned modifier for native incoming player damage, optionally filtered by weapon or character. |
 | `combat.register_formula` | `content.register` | content | yes | yes | Register an owned damage modifier, optionally filtered by weapon, enemy model, or target HP, with chance and uniform random multipliers. |
+| `combat.orb_damage_set` | `game.write` | simulation | yes | – | {damage = 0-65535}: set the damage of Ruby's orbs in flight (or charging) now. |
 | `combat.styles_list` | `game.read` | any | – | – | List fighting-style definitions supported by the active game. |
 | `combat.styles_get` | `game.read` | any | – | – | Read a fighting-style move set, rules, and compatibility. |
 | `combat.styles_register` | `content.register` | content | – | – | Register a fighting style and its move/animation bindings. |
@@ -226,6 +233,18 @@ Written up in [dungeons.md](dungeons.md).
 | `dungeons.set_npc_models` | `game.write` | simulation | yes | – | Chronicle: {models = {{dungeon_id, npc = 1-3, pack = "dun/.../<stem>.chr" or "gedit/...", cfg (default <stem>.cfg; base.cfg for dun/mainchara), motion}}} loads characters into a dungeon's free NPC slots when its map loads, for set_npc_marks to stand; {} stops. |
 | `dungeons.play_event` | `game.write` | simulation | yes | – | Chronicle: {program = n} plays program n of the dungeon's event script (a scene) on the floor the player is on, as a monster's script asks for one; game.dungeon.event_ended follows when it is over. |
 | `dungeons.set_quick_passage` | `game.write` | simulation | yes | – | Chronicle: {enabled = true} goes between a town and a dungeon with no loading card, only the fades; {enabled = false} gives the card back. |
+| `dungeons.limit_zone_set` | `game.write` | simulation | yes | – | {dungeon = 0-5, floor = 0-24, zone}: set a floor's restriction zone, which the save keeps (-1 or 255 none, 0-5 only that character fights, 10 no weapon change, 11 thirst). |
+| `dungeons.limit_zone_get` | `game.read` | any | yes | – | {dungeon, floor}: a floor's restriction zone (-1 none). |
+| `dungeons.leave` | `game.write` | simulation | yes | – | Chronicle: leave the dungeon for its town at once through the game's own escape (from a floor), or by closing the floor-select screen (dungeons.selection); the party is not charged. Ok only when queued. |
+| `dungeons.deepest_floor_set` | `game.write` | simulation | yes | – | Set the deepest floor reached in a dungeon ({dungeon = 0-6, floor = floor_id, -1 for none}), which is how many floors the floor menu offers; the save keeps it. |
+| `dungeons.bone_door_rule_set` | `game.write` | simulation | yes | – | {open_with = "square"} lets Square open a key-locked shortcut door without its key (game.dungeon.door_opened gets kind = "bone"); "default" gives the key rule back. |
+| `dungeons.battle_bgm_rule_set` | `game.write` | simulation | yes | – | {crossfade = "last_floor_only"} skips the proximity battle-music crossfade and the floor ambience on every floor but the last (music already playing keeps playing); "default" gives the game's behaviour back. |
+| `dungeons.fountain_heal_set` | `game.write` | simulation | yes | – | {enabled, thirst = true?}: enabled = false stops the dungeon fountains healing HP; water still refills unless thirst = false, which stops the whole tick (Enhanced's Samba/Mayor challenge). enabled = true gives it back. |
+| `dungeons.circles_get` | `game.read` | any | yes | – | List the magic circles on the floor the player is on: index, effect 0-9, used, x, z. |
+| `dungeons.circles_set` | `game.write` | simulation | yes | – | {back_floor?, now?, circles = {{index = 0-2, effect = 0-9}}}: set the effect of floor circles, once when the floor's circles are next laid down (call it on game.dungeon.generated) or now on the standing floor. |
+| `dungeons.funds_circle_multiplier_set` | `game.write` | simulation | yes | – | {up = 0-10 (game 1.2), down = 0-1 (game 0.2)}: the money circles add up x Gilda + 10, the loss circle takes down x Gilda; {} gives the game's back. |
+| `dungeons.chests_set` | `game.write` | simulation | yes | – | {back_floor?, now?, chests = {{index, item?, large?, trap = 0-5?}}}: set chest contents, size (large = weapon chest) and trap (5 = the clown) by the numbers dungeons.chests_get gives, once when the floor's chests are next laid down (call it on game.dungeon.generated) or now on the standing floor. |
+| `dungeons.clown_rewards_set` | `game.write` | simulation | yes | – | {big, small}: the item (or a list to draw from) the clown's big and small boxes offer; {} gives the game's lists back. |
 | `dungeons.set_floor_select` | `game.write` | simulation | yes | – | Chronicle: {enabled = false} turns the dungeon entrance's floor menu off, so it takes the player straight to the first floor; {enabled = true} gives it back. |
 | `dungeons.set_story_exits` | `game.write` | simulation | yes | – | Chronicle floors of the game's own design: the gate that asks for the floor's key asks the mod's question (leave this floor?) instead; the gate stays shut and the mod takes the player on (game.dungeon.story_exit). |
 | `dungeons.set_backrooms` | `game.write` | simulation | yes | – | Free Chronicle back floors: the stairs ask whether to go down (enter at your own risk) instead of asking for the gate key. |
@@ -261,6 +280,7 @@ Written up in [combat.md](combat.md).
 | Operation | Permission | Phase | C1 | C2 | What it does |
 | --- | --- | --- | :-: | :-: | --- |
 | `effects.burst` | `game.write` | simulation | yes | – | Play one of Chronicle's own effects at a point: explosion, heal, sparks, guard or impact. |
+| `effects.damage_number` | `game.write` | simulation | yes | – | Float a damage number over a live Chronicle enemy, as the game's own: {entity, amount = 0-99999}. |
 
 ### `game.entities`
 
@@ -270,7 +290,7 @@ Written up in [combat.md](combat.md).
 | --- | --- | --- | :-: | :-: | --- |
 | `entities.query` | `game.read` | any | yes | yes | Query native entities using filters supported by the active game adapter. |
 | `entities.get` | `game.read` | any | yes | yes | Resolve a generation-checked entity handle. |
-| `entities.set_stats` | `game.write` | simulation | yes | – | Set bounded health, defense, EXP, or Gilda fields on a live Chronicle enemy. |
+| `entities.set_stats` | `game.write` | simulation | yes | – | Set bounded health, defense, EXP, or Gilda fields on a live Chronicle enemy; also item_resist 0-100 (share of item damage taken), gold_drop_chance 0-100, anger_frames, poison. |
 | `entities.scale_set` | `game.write` | simulation | yes | – | Apply an owner-scoped, generation-checked visual size multiplier to a live Chronicle enemy and restore its native scale when removed. |
 | `entities.script_int_set` | `game.write` | simulation | yes | – | Set one of the integers a boss cast's scripts share (SET_GLOBAL_INT), through a live member of a cast the mod spawned. |
 | `entities.spawn` | `game.write` | simulation | yes | yes | Spawn a registered entity definition. |
@@ -290,6 +310,28 @@ Written up in [runtime.md](runtime.md).
 | `events.unsubscribe` | – | any | yes | yes | Remove an event subscription owned by this mod. |
 | `events.natives` | `game.read` | any | yes | – | List the retail event-script natives events.call can run in town or dungeon. |
 | `events.call` | `game.write` | simulation | yes | – | Run one retail event-script getter, check or flag native outside a running event. |
+
+### `game.fishing`
+
+Written up in [world.md](world.md).
+
+| Operation | Permission | Phase | C1 | C2 | What it does |
+| --- | --- | --- | :-: | :-: | --- |
+| `fishing.points_add` | `game.write` | simulation | yes | – | {amount}: add (or take) Fishing Points through the game's own counter. |
+| `fishing.weights_set` | `game.write` | simulation | yes | – | {multiplier, except?}: scale the Fishing Points every landed fish is worth, but the fish kinds in except; 1 gives them back. |
+| `fishing.points_multiplier_set` | `game.write` | simulation | yes | – | Same as fishing.weights_set, named for what it scales: the Fishing Points each landed fish is worth ({multiplier, except?}). |
+| `fishing.bite_distance_set` | `game.write` | simulation | yes | – | {distance}: how near a fish must be to eat the bait (retail 1.0; Enhanced 2.0). |
+| `fishing.visible_set` | `game.write` | simulation | yes | – | {area, visible}: show the fish of this map's water above it (the Queens Sea hides them). |
+
+### `game.game`
+
+Written up in [runtime.md](runtime.md).
+
+| Operation | Permission | Phase | C1 | C2 | What it does |
+| --- | --- | --- | :-: | :-: | --- |
+| `game.constants_set` | `game.write` | simulation | yes | – | Set named retail constants (lamb_wolf_threshold, lamb_human_threshold, funds_circle_multiplier, town_bgm_start_hour, fishing_bite_radius, xiao_fp_height); the fields given are merged into this mod's set. |
+| `game.constants_clear` | `game.write` | simulation | yes | – | Restore every constant this mod set. |
+| `game.return_to_title` | `game.write` | simulation | yes | – | Chronicle: leave the town or dungeon for the title screen, as the pause menu's Quit (and the PS2 soft reset) does; takes effect on the next frame. |
 
 ### `game.georama`
 
@@ -327,6 +369,7 @@ Written up in [ui.md](ui.md).
 
 | Operation | Permission | Phase | C1 | C2 | What it does |
 | --- | --- | --- | :-: | :-: | --- |
+| `input.pad_get` | `game.read` | any | yes | – | The game's own pad word, keyboard and gamepad together: {on, down} as PAD_* bits. |
 | `input.bind` | `game.write` | any | yes | yes | Bind a namespaced action to a keyboard or controller input. |
 | `input.unbind` | `game.write` | any | yes | yes | Remove an input binding owned by this mod. |
 | `input.state` | `game.read` | any | yes | yes | Read a named action state without exposing raw device memory. |
@@ -354,6 +397,10 @@ Written up in [items-weapons.md](items-weapons.md).
 
 | Operation | Permission | Phase | C1 | C2 | What it does |
 | --- | --- | --- | :-: | :-: | --- |
+| `items.attachment_give` | `game.write` | simulation | yes | – | Put an attachment with explicit stats (stats = {...} or 32 raw record bytes) in the first free bag attachment slot. |
+| `items.attachments_bag` | `game.read` | any | yes | – | Read the attachment bag's records: item number, stats and the raw 32 bytes. |
+| `items.storage` | `game.read` | any | yes | – | Read the house storage: its 60 item slots, 30 weapons and 30 attachments. |
+| `items.definition_set` | `content.register` | content | yes | – | Change a built-in item's flags ({id, equippable, stackable, active_slot, discardable, sort}); restored when the mod unloads. |
 | `items.icon_set` | `content.register` | simulation | yes | – | Give a built-in Chronicle item a mod's own menu icon (icons/<stem>.png), or put the native one back. |
 | `items.list` | `game.read` | any | yes | yes | List built-in and registered mod item definitions. |
 | `items.get` | `game.read` | any | yes | yes | Read one item definition by stable id. |
@@ -469,6 +516,8 @@ Written up in [player.md](player.md).
 | `party.leave` | `game.write` | simulation | yes | – | Have a registered playable character who joined leave the Chronicle story party. |
 | `party.town_active` | `game.read` | any | yes | – | Read the visible town character in Chronicle. |
 | `party.town_set_active` | `game.write` | simulation | yes | – | Change the visible town character in Chronicle without changing the dungeon party. |
+| `party.town_menu_rule_set` | `game.write` | simulation | yes | – | {allow, block_areas?}: the Allies page of the town menu switches the walking character (recruited only, else the error beep); allow = false takes it back. |
+| `party.town_ally_rules_set` | `game.write` | simulation | yes | – | {stairs?, event_points?, fishing?, house_doors?, xiao_fp_height?}: what a walking ally (not Toan) may do in town; {} takes the rules back. |
 | `party.recruit` | `game.write` | simulation | yes | yes | Recruit a supported character through the game rules. |
 
 ### `game.photos`
@@ -505,6 +554,11 @@ Written up in [player.md](player.md).
 | `player.status_remove` | `game.write` | simulation | yes | yes | Remove a mod-owned or supported status effect. |
 | `player.thirst_get` | `game.read` | any | yes | – | Read the active character's water gauge, capacity, and native thirst drain rate in Chronicle. |
 | `player.thirst_set` | `game.write` | simulation | yes | – | Set or restore the active or named character's water gauge with native cap clamping in Chronicle. |
+| `player.caps_set` | `game.write` | simulation | yes | – | Raise stat caps: {max_hp_cap} (a Fruit of Eden's limit), {thirst_cap} (a Gourd works while max water is at most this), {defense_cap}. |
+| `player.caps_clear` | `game.write` | simulation | yes | – | Restore this mod's stat caps. |
+| `player.weapon_runtime_set` | `game.write` | simulation | yes | – | Hold the equipped weapon's live attack at a value ({attack}) without touching the saved weapon; ends when the weapon changes. |
+| `player.weapon_runtime_clear` | `game.write` | simulation | yes | – | End a player.weapon_runtime_set. |
+| `player.weapon_runtime_get` | `game.read` | any | yes | – | Read the equipped weapon's live attack, its attachments' attack, its active element and the saved (HUD) element. |
 | `player.tuning_set` | `game.write` | simulation | yes | – | Set this mod's Chronicle player tuning: run speed, swing recovery speed, hit invincibility and recoil, gauge refill, thirst drain, weapon wear, map and monster reveal; restored when the mod unloads. |
 | `player.tuning_clear` | `game.write` | simulation | yes | – | Take back this mod's Chronicle player tuning. |
 | `player.moves_set` | `game.write` | simulation | yes | – | Give Chronicle characters this mod's own attacks: a trigger, a stretch of a native motion at its own speed, a lunge, a spin, timed hits, bursts, sounds and trails. |
@@ -548,6 +602,8 @@ Written up in [ui.md](ui.md).
 
 | Operation | Permission | Phase | C1 | C2 | What it does |
 | --- | --- | --- | :-: | :-: | --- |
+| `render.fov_scale_set` | `game.write` | simulation | yes | – | Scale the view's horizontal field of view ({scale = 0.5..2}; 0.875 is Enhanced's wider view); restored when the mod unloads. |
+| `render.fov_scale_clear` | `game.write` | simulation | yes | – | Give the view its retail field of view back. |
 | `render.layer_register` | `content.register` | render | yes | yes | Register a bounded owner-scoped HUD text layer. |
 | `render.layer_remove` | `content.register` | render | yes | yes | Remove a HUD text layer owned by this mod. |
 | `render.target_bar_set` | `game.write` | render | yes | – | Draw the locked target's wider HP bar, with a trail of what a blow took, in place of the game's gauge. |
@@ -684,6 +740,8 @@ Written up in [ui.md](ui.md).
 | `ui.map_close` | `game.write` | simulation | yes | – | Take back this mod's open map screen. |
 | `ui.sky_open` | `game.write` | simulation | yes | – | Open a node sky (as title.mode_set's sky) over a Chronicle dungeon, pausing it, for an upgrade sky a save keeps: Cross, Square, L1 and R1 go to the mod (ui.sky_selected), Circle closes it (ui.sky_closed); opening it again while it is up keeps the cursor. |
 | `ui.sky_close` | `game.write` | simulation | yes | – | Take back this mod's open sky page. |
+| `ui.message_box_close` | `game.write` | simulation | yes | – | {}: takes this mod's ui.message_box down now; the dungeon's own message comes back. Returns {closed}. |
+| `ui.message_box` | `game.write` | simulation | yes | – | {text, ms}: the dungeon's message window with ^W ^Y ^B ^G ^O ^R colours, replacing any message on show, for ms milliseconds. |
 | `ui.register` | `content.register` | content | yes | yes | Register an owned button in the in-game MoonFactory manager. |
 | `ui.remove` | `content.register` | content | yes | yes | Remove an owned MoonFactory manager button. |
 | `ui.navigate` | `content.register` | content | yes | – | Open a loaded package and one of its tabs in the MoonFactory manager. |
@@ -698,6 +756,7 @@ Written up in [items-weapons.md](items-weapons.md).
 
 | Operation | Permission | Phase | C1 | C2 | What it does |
 | --- | --- | --- | :-: | :-: | --- |
+| `weapons.element_set` | `game.write` | simulation | yes | – | Switch the equipped weapon's active element ({element = fire\|ice\|thunder\|wind\|holy\|none}) as the element picker does, refreshing its colour and Ruby's orb effect. |
 | `weapons.style_set` | `game.write` | simulation | yes | – | Give one owned Chronicle weapon a name and colour in the weapon menu, and a glow for its swing trail. |
 | `weapons.style_clear` | `game.write` | simulation | yes | – | Take back this mod's name, colour and glow from one weapon, or from all of them. |
 | `weapons.list` | `game.read` | any | yes | yes | List built-in and registered weapon definitions. |
@@ -729,7 +788,7 @@ Written up in [world.md](world.md).
 
 | Operation | Permission | Phase | C1 | C2 | What it does |
 | --- | --- | --- | :-: | :-: | --- |
-| `world.get` | `game.read` | any | yes | yes | Read world, map, region, current dungeon-floor identity, and native adventure day where exposed. |
+| `world.get` | `game.read` | any | yes | yes | Read world, map, region, current dungeon-floor identity, native adventure day, and game_cleared (the game's GameClearFlag) where exposed. |
 | `world.transition` | `game.write` | simulation | yes | yes | Request a validated map, region, or floor transition. |
 | `world.register_dungeon` | `content.register` | content | yes | yes | Register additional floors on a supported native dungeon map. |
 | `world.set_time` | `game.write` | simulation | yes | yes | Set time as a normalized fraction of the native world cycle. |
@@ -746,6 +805,8 @@ Written up in [world.md](world.md).
 | `world.enter_map` | `game.write` | simulation | yes | – | Co-op: walk into a town or one of its houses by map number (world.get().map_no), from a town or a dungeon floor. |
 | `world.avatar_clear` | `game.write` | simulation | yes | – | Co-op: take another player's hero away (one slot, or every one). |
 | `world.dungeon_npc_clear` | `game.write` | simulation | yes | – | Take this mod's figure off the dungeon floor. |
+| `world.clock_areas_set` | `game.write` | simulation | yes | – | {areas}: the town clock runs in these map numbers too (their map script's TIME_STOP is skipped from the next load; the area walked starts at once). |
+| `world.town_bgm_silent_end_set` | `game.write` | simulation | yes | – | {hour}: the hour the town music's daytime silent window ends (retail 11; Enhanced 9). |
 | `world.set_roads` | `game.write` | simulation | yes | – | Chronicle: {enabled = true} makes walking into a town's gate game.town.road, the mod's to take (world.transition), not the world map. |
 
 ## Events
@@ -782,7 +843,7 @@ The events `game.events.list()` reports. Subscribe with `moonmod.on(name, callba
 | `game.scene.entered` | scene | yes | yes | A scene finished initialization. |
 | `game.dungeon.generating` | dungeons | yes | yes | Before a Chronicle procedural floor is generated; dungeon_id, floor_id, back_floor. |
 | `game.dungeon.generated` | dungeons | yes | – | A Chronicle procedural floor was built; dungeon_id, floor_id, back_floor, floor_seed (dungeons.set_seed builds it again), room_count. |
-| `game.world.location_changed` | world | yes | yes | A world location changed; published at scene initialization when detectable and polled within scenes. |
+| `game.world.location_changed` | world | yes | yes | A world location changed (also carries map_no in towns and houses); published at scene initialization when detectable and polled within scenes. |
 | `game.item_used` | items | yes | yes | A mod API item-use call completed. |
 | `game.player.thirst_changed` | player | yes | yes | The active character's Chronicle water gauge changed, drained empty, or was restored. |
 | `game.photo.taken` | photos | yes | yes | Max took a photo; reports its subject, map, and scoop or idea recognition state. |
@@ -801,8 +862,11 @@ The events `game.events.list()` reports. Subscribe with `moonmod.on(name, callba
 | `game.dungeon.town_refused` | dungeons | yes | – | dungeons.set_exits kept the party from leaving for town: via ("menu" or "gate"). |
 | `game.dungeon.zone_gate_locked` | dungeons | yes | – | The player reached a locked zone gate without its key: zone, key, x, y. |
 | `game.dungeon.smoke_touched` | dungeons | yes | – | The player walked up to a smoke gate (dungeons.set_zones smoke): zone, x, y; once until they walk away. |
-| `game.dungeon.door_opened` | dungeons | yes | – | The player opened a shortcut door with its key: key, x, y. |
+| `game.player.charge` | player | yes | – | A charge reached a flash (flash = true; Toan's two levels, Ruby's, Ungaga's full one) or was let go (released = true, flash = false; Ruby's orb_ids, the orb pool slots it fired, which combat.orb_damage_set changes): character, level. |
+| `game.dungeon.clown` | dungeons | yes | – | A large chest's clown trap appeared: back_floor, large. |
+| `game.dungeon.left_by_escape` | dungeons | yes | – | The party left a dungeon by the Escape menu: via ("menu", or "item" when an Escape Powder paid), dungeon_id, floor_id. |
 | `game.dungeon.token_taken` | dungeons | yes | – | The party walked onto a bag this mod dropped (dungeons.drop_token): tag, x, y, z. |
+| `game.dungeon.door_opened` | dungeons | yes | – | The player opened a shortcut door: key, kind ("key", or "bone" when Square opened it, dungeons.bone_door_rule_set), x, y. |
 | `game.dungeon.wall_opened` | dungeons | yes | – | A blow opened an illusory wall: wall (its number on the floor), x, y. |
 | `game.dungeon.door_locked` | dungeons | yes | – | The player reached a locked shortcut door without its key: key, x, y. |
 | `game.companion.hit` | party | yes | – | The companion's blow landed on an enemy: entity, damage, killed, reward_exp. |
@@ -832,7 +896,14 @@ The events `game.events.list()` reports. Subscribe with `moonmod.on(name, callba
 | `game.georama.river_changed` | georama | yes | yes | A Chronicle Two river cell changed. |
 | `game.georama.piece_placed` | georama | yes | yes | A Georama piece was placed. |
 | `game.georama.piece_removed` | georama | yes | yes | A Georama piece was removed. |
-| `game.npc.talk` | characters | yes | – | The player pressed talk at a town villager the mod registered (characters.register kind = 'npc') that has no native talk event, or at a town resident it hooked (native = true). |
+| `game.npc.talk` | characters | yes | – | The player pressed talk at a town resident ({area, npc, talker}, published before their talk window; characters.talk_override from the handler applies to it), or at a villager the mod registered (characters.register kind = 'npc') that has no native talk event, or at a resident it hooked (native = true). |
+| `game.npc.option` | characters | yes | – | The player chose a choice added with characters.talk_option_add: {area, npc, option, talker}. |
+| `game.party.town_menu_select` | party | yes | – | The town menu's Allies page switched the walking character (party.town_menu_rule_set): {character, previous, area}. |
+| `game.fish.caught` | fishing | yes | – | A fish was landed: {fish_id, size (the fish's raw size), area}. |
+| `game.fishing.started` | fishing | yes | – | A fishing session began: {area, character (who fishes), weapon_id (Toan's equipped weapon)}. |
+| `game.fishing.refused` | fishing | yes | – | A walking ally was kept from fishing (party.town_ally_rules_set fishing = false): {area, character}. |
+| `game.save.written` | save | yes | – | The native save was written to a slot: {slot_id (1-based), slot_generation}. |
+| `game.save.loaded` | save | yes | – | A native save was loaded: {slot_id (1-based), slot_generation}; both null for the autosave. |
 | `game.title.opened` | title | yes | – | The player opened this mod's title mode screen from the title menu. |
 | `game.title.selected` | title | yes | – | The player confirmed an entry on this mod's title mode screen, or pressed Circle (entry 'back'). |
 | `game.session.started` | session | yes | – | A mod's sandbox session started: a fresh game with no save slot. |

@@ -22,6 +22,9 @@ Every operation named here is listed with its permission and per-game support in
 - [Merged packs and live on/off](#merged-packs-and-live-onoff)
 - [Permissions and ownership](#permissions-and-ownership)
 - [Native extensions](#native-extensions)
+- [Retail constants (`game.constants_set`, Chronicle)](#retail-constants-gameconstants_set-chronicle)
+- [One owner, the later mod in load order wins (claims)](#one-owner-the-later-mod-in-load-order-wins-claims)
+- [Save events (`game.save.written`, `game.save.loaded`, Chronicle)](#save-events-gamesavewritten-gamesaveloaded-chronicle)
 
 ## Save data and migrations (`save.*`)
 
@@ -387,3 +390,75 @@ The native SDK has a C-compatible, versioned ABI v1 header, descriptor validator
 trust confirmation, and host logging, supported game-adapter API calls, and event services. Trust is tied to the library
 SHA-256 digest and package/file metadata. Native code remains an opt-in in-process escape hatch and does not receive the
 Lua sandbox. See [Native SDK](../NATIVE_SDK.md) for its service scope and platform verification boundary.
+
+## Retail constants (`game.constants_set`, Chronicle)
+
+```lua
+game.game.constants_set({lamb_wolf_threshold = 0.5, trap_money_multiplier = 0.5, town_bgm_start_hour = 9})
+game.game.constants_clear()   -- also done when the mod unloads
+```
+
+Names a few numbers the game's code holds as literals. The fields given are set and the others keep their value;
+the reply is the effective constants.
+
+| Field | Range | Retail | What it changes |
+| --- | --- | --- | --- |
+| `lamb_wolf_threshold` | 0..1 | 0.2 | Lamb's Sword changes model, with its message, when durability falls to this share |
+| `lamb_human_threshold` | 0..1 | 0.2 | the same sword's stat boost |
+| `funds_circle_multiplier` | 1..10 | 2.2 | the money circle's total multiplier |
+| `trap_money_multiplier` | 0..10 | 1.2 | the money circle's coefficient (gain = Gilda x m + 10); wins over `funds_circle_multiplier` when both are given |
+| `town_bgm_start_hour` | 4..23 | 11 | the hour the town music's silent window ends |
+| `fishing_bite_radius` | 0.1..20 | 1.0 | how near a fish must be to eat the bait |
+| `xiao_fp_height` | 0..40 | 14 | Xiao's first-person eye height in town |
+
+Keys that are unknown or not bound to the game are skipped, not an error: the reply lists them in `ignored`
+(`fog_gate_frames`, `fog_gate_step` and `ungaga_throw_rate` are not bound, because the game keeps those values in
+loaded data, not in code).
+
+The typed operations `world.town_bgm_silent_end_set`, `fishing.bite_distance_set`,
+`dungeons.funds_circle_multiplier_set` and `party.town_ally_rules_set` (`xiao_fp_height`) write the same per-mod entry
+and mark it as typed. A typed operation gives its value back only when a typed operation wrote it: a value the same
+mod set with `game.constants_set` stays. With several mods the one **later in load order** wins a constant (see the
+claims section below); a typed call from an earlier mod is refused, naming the holder, while a later mod holds it.
+`game.constants_clear` leaves nothing that blocks another mod.
+
+## One owner, the later mod in load order wins (claims)
+
+Native shop lists (`shops.set_items`, `shops.remove_item`), native item prices (`shops.set_price`), native weapon
+definitions (`weapons.definition_set`) and the constants above follow one rule: **whichever mod loads last keeps what
+it overrides.**
+
+- Load order is the runtime's (`mods.list` order); a merged pack's running parts follow the pack. Mods not in the load
+  order (tests) rank after listed ones, in the order first seen.
+- A later mod's call takes the claim over, and one info line goes to the log: `mod 'B' takes over <thing> from earlier
+  mod 'A' (the later mod in load order wins)`.
+- An earlier mod's call on something a later mod holds is refused (`Failed`), the message naming the holder (`... is set
+  by mod 'B', which loads later and wins`). Nothing changes.
+- Each claim keeps one layer per mod, what that mod made of it. When a mod unloads, the next-highest mod's layer comes
+  back, else retail. A mod's own repeat calls keep merging into its own layer. A shop list is released for every shop
+  at once, and a shop's live list is the winner's list plus goods mods added with `shops.register_item`.
+- `shops.remove_item` on a list an earlier mod set starts the later mod's layer from the live list.
+
+The other one-owner operations are **first come**: a second mod's call is refused, naming the holder. They are
+`items.definition_set`, `player.weapon_runtime_set`, `dungeons.fountain_heal_set`, `dungeons.bone_door_rule_set`,
+`dungeons.battle_bgm_rule_set`, `dungeons.clown_rewards_set`, `fishing.weights_set`, `party.town_menu_rule_set`,
+`party.town_ally_rules_set` and `characters.talk_override`. All of them are released when the mod unloads.
+`text.set`, `scripts.override` and `player.tuning_set` are not changed by either rule.
+
+## Save events (`game.save.written`, `game.save.loaded`, Chronicle)
+
+`game.save.written` fires after a save was written and `game.save.loaded` after one was loaded, each with `{slot_id,
+slot_generation, autosave}`.
+
+- A numbered save: `slot_id` is the 1-based number, `slot_generation` its generation, `autosave = false`.
+- The engine's floor and town autosave, written on every floor and town entry (and loaded from the title screen):
+  `slot_id = "auto"`, `slot_generation = nil`, `autosave = true`. Key a mod's state on `slot_id`, which is a string for
+  the autosave.
+
+Both fire after the native file and its sidecar files are done. `moonmod.api.supports("game.save.written")` is true on
+Chronicle.
+
+**Session reset.** On return to the title and on every save load, before `game.save.loaded`, the engine drops what a
+mod queued for the old session: floor edits not yet applied (`dungeons.chests_set`, `dungeons.circles_set`), the
+`ui.message_box`, the talk context, the town character's last-map memory, the clock-area memory and the
+`player.weapon_runtime_set` override. A mod starts its session again from `game.save.loaded`.

@@ -18,6 +18,10 @@ Every operation named here is listed with its permission and per-game support in
 - [Title modes and sandbox sessions (`title.*`, `session.*`,
   Chronicle)](#title-modes-and-sandbox-sessions-title-session-chronicle)
 - [Photography (Chronicle Two)](#photography-chronicle-two)
+- [Leaving to the title screen (`game.return_to_title`, Chronicle)](#leaving-to-the-title-screen-gamereturn_to_title-chronicle)
+- [Town clock and music (`world.clock_areas_set`, `world.town_bgm_silent_end_set`, Chronicle)](#town-clock-and-music-worldclock_areas_set-worldtown_bgm_silent_end_set-chronicle)
+- [Fishing (`fishing.*`, Chronicle)](#fishing-fishing-chronicle)
+- [Town residents' talk (`characters.talk_*`, Chronicle)](#town-residents-talk-characterstalk_-chronicle)
 
 ## World location (`world.get`)
 
@@ -393,3 +397,80 @@ Max's camera, ideas and scoops. Chronicle has no photography, so these are unsup
 - `game.photo.taken` is emitted by the native photo callback with `subject_id`, `neta_id`, `map_no`, `npc_no`,
   `monster_no`, `kind` (`idea`, `scoop`, or `none`), `ideas`, carried photo count, and, for scoops, `scoop = {scoop_id,
   known, obtained}`.
+
+## Leaving to the title screen (`game.return_to_title`, Chronicle)
+
+`game.game.return_to_title()` takes no arguments. It queues the exit the pause menu's Quit uses, closing an open
+battle menu first, and the title loads on the next frame. It returns `{queued = true}` and nothing is held by the mod.
+
+## Town clock and music (`world.clock_areas_set`, `world.town_bgm_silent_end_set`, Chronicle)
+
+Areas are `map_no` values (`world.get().map_no`): 0 Norune, 1 Matataki, 2 Queens, 3 Muska Racka, 14 Brownboo, 23
+Yellow Drops, 38 Dark Heaven Castle, 42 Sun & Moon.
+
+```lua
+game.world.clock_areas_set({areas = {23, 38, 40}, fixed_lighting = true, light_time = 9, full_bgm = true})
+game.world.town_bgm_silent_end_set({hour = 9})
+```
+
+- `areas` lists the maps whose clock runs. Their map script's `TIME_STOP` is skipped at load, and cleared at once in
+  the area walked now. `fixed_lighting` with `light_time` (0..12) lights the sky and the scene at that hour instead of
+  the clock; `full_bgm` plays the town music at full volume all day there. `areas = {}` takes it back: the map
+  standing now gets its `TIME_STOP` back when no area covers it, and the same happens when the mod unloads.
+- `world.town_bgm_silent_end_set {hour}` (4..12) is the end of the town music's silent window (retail 11).
+  It shares the `town_bgm_start_hour` constant (see [Retail constants](runtime.md)).
+
+`world.get()` also reports `area_id` as nil (not a failure) while the dungeon index is -1, in which case `map_id` is
+the map number. It adds `monsters_left`, `back_floor`, `paused` (true on the pause screen only), `menu_open` (a battle,
+mod or other menu) and `hud_visible`, and `game_cleared` (the game's `GameClearFlag`).
+
+## Fishing (`fishing.*`, Chronicle)
+
+```lua
+moonmod.on("game.fishing.started", function(e) end)   -- {area, character, weapon_id}
+moonmod.on("game.fish.caught", function(e) end)       -- {fish_id, size, area}
+game.fishing.weights_set({multiplier = 2, except = {5, 17}})
+```
+
+- `game.fishing.started {area, character, weapon_id}` fires when a fishing event starts fishing. `weapon_id` is
+  Toan's equipped native item number.
+- `game.fish.caught {fish_id, size, area}` fires at the result evaluation. `size` is the raw float; the game shows
+  `floor(size * 10)`.
+- `fishing.points_add {amount}` (-9999..9999) adds Fishing Points through the game's own counter and returns `points`.
+- `fishing.weights_set {multiplier, except?}`, also named `fishing.points_multiplier_set`, scales the Fishing Points each
+  landed fish is worth, before they are awarded and shown, except for the fish kinds in `except`. 1 clears it. One mod
+  at a time (first come).
+- `fishing.visible_set {area, visible}` draws the fish of that map's water (Queens Sea, area 19, hides them in retail).
+- `fishing.bite_distance_set {distance}` (0.25..8) sets how near a fish must be to take the bait (retail 1.0). The
+  nibble at the bait keeps its retail 1.0. It shares the `fishing_bite_radius` constant.
+- `game.fishing.refused {area, character}` fires when `party.town_ally_rules_set` kept a walking ally from fishing.
+
+## Town residents' talk (`characters.talk_*`, Chronicle)
+
+Per-area keys are map numbers (see above). A resident's `npc` is the 16-bit id of the model stem (`p01a`: the bytes
+"01" read as a little-endian short, 12592) in maps 0-3 and 42, or the map's villager-table entry in 14 and 23. Events
+also carry `name`, the stem, and a mod may pass the stem as `npc` to the operations that take one.
+
+- **Hooking a native resident.** `characters.register {kind = "npc", native = true}` hooks the town's own resident of
+  that model (no `talk_event`): the talk button publishes `game.npc.talk` with `native = true` instead of their chat.
+  `characters.villager_chat {id}` runs their own chat afterwards. Up to 16 entries; `town_id` may be any map number
+  0-99 (the model folder is `gedit/e0N` below map 9, else `gedit/sNN` of map - 10).
+- **`game.npc.talk`** fires for any resident that is not hooked: `{area, npc, name, npc_id, talker, native}`, with
+  `talker` one of "xiao", "goro", "ruby", "ungaga", "osmond" and nil for Toan. It is published synchronously when the
+  greeting (or choice prompt) is about to show, so a `characters.talk_override` issued in the handler applies to
+  this talk.
+- **`characters.talk_override {area, npc, text, once?}`** sets the text (up to 2048 bytes, framework markup, `\n`
+  lines, `{page}`) of the first plain message of the resident's talks. It stays until replaced or cleared with
+  `text = ""`; `once = true` drops it after one talk. It applies to plain-message talks only; choice-menu talks keep the
+  retail prompt. One mod per resident, released on unload, and a talk cut off by a map jump or the title never leaves
+  its override on.
+- **`characters.talk_option_add {area, label, npcs?, except_npcs?, prompts?, except_prompts?, menus?, except_menus?,
+  only_while_toan?}`** adds a choice to the resident's menu: a hub with the game's "Talk" and the added choices.
+  `prompts` are the talk's `talk_select_prompt` (-1 plain, 1 and 4 shops, 2 storage, 3 item) and `menus` the kinds
+  `outside`, `interior`, `plain`, `shop` and `storage`. Choosing it publishes `game.npc.option {area, npc, option, name,
+  talker}`; a `talk_override` set from that handler is shown as the reply, otherwise the menu closes. The same owner,
+  area and label again replaces the selectors. The Yellow Drops shop and storage menus are matched as `shop` and
+  `storage` (prompt-based), not by their own ids.
+
+No text override scoped to "while an ally walks" exists: set and clear `talk_override` on
+`game.party.town_menu_select`.

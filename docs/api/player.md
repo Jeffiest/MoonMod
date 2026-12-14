@@ -22,6 +22,10 @@ Every operation named here is listed with its permission and per-game support in
 - [Player forms (`player.form_set`, Chronicle)](#player-forms-playerform_set-chronicle)
 - [Ridepod and monster badges (Chronicle Two)](#ridepod-and-monster-badges-chronicle-two)
 - [Wallet and currency (`economy.*`)](#wallet-and-currency-economy)
+- [Stat caps (`player.caps_set`, Chronicle)](#stat-caps-playercaps_set-chronicle)
+- [The weapon's live attack (`player.weapon_runtime_*`, Chronicle)](#the-weapons-live-attack-playerweapon_runtime_-chronicle)
+- [Charge events (`game.player.charge`, Chronicle)](#charge-events-gameplayercharge-chronicle)
+- [Walking allies in town (`party.town_menu_rule_set`, `party.town_ally_rules_set`, Chronicle)](#walking-allies-in-town-partytown_menu_rule_set-partytown_ally_rules_set-chronicle)
 
 ## Active player health (`player.get`, `player.set`)
 
@@ -495,3 +499,63 @@ local purchase = assert(game.economy.spend({amount = 25}))
 native credit rule, clamping at the game's cap. `economy.spend()` accepts the same range and fails without changing the
 wallet when funds are insufficient. Chronicle's wallet holds at most 65535; ChronicleTwo's holds at most 999999. Shop
 pricing, transaction callbacks, and reward hooks beyond direct wallet updates remain game-owned.
+
+## Stat caps (`player.caps_set`, Chronicle)
+
+`player.caps_set {max_hp_cap = 1..999, thirst_cap = 90..500, defense_cap = 1..999}` takes any subset (an empty call is
+invalid); `player.caps_clear` and unloading restore retail. With several mods the highest cap wins.
+
+- Retail max HP limits (what a Fruit of Eden stops at) are 170, 140, 170, 140, 180, 160 per character, not 200;
+  `max_hp_cap` replaces all six.
+- A Gourd (+10 water) works while max water is at most 90; `thirst_cap` is that threshold (Enhanced writes 110 so the
+  maximum reaches 120).
+- Defence is capped at 99.
+
+`player.get` and `characters.get` (all six characters) also return `defense`, `water`, `max_water` and `max_hp`.
+
+## The weapon's live attack (`player.weapon_runtime_*`, Chronicle)
+
+`player.weapon_runtime_set {attack}` holds the equipped weapon's live attack (`NowWeaponHave->attack`) at a value,
+re-applied after every attachment refresh, without touching the saved weapon. It ends when the weapon, its slot or the
+character changes, on `player.weapon_runtime_clear`, and on unload. `player.weapon_runtime_get` returns `{attack,
+base_attack, attachment_attack, element, hud_element, item_no, slot, overridden}`. One mod at a time (first come).
+
+`player.state` also reports `motion` and `action_no` / `action_on`. Whether the motion numbers equal Enhanced's
+(0, 1, 2, 18, 26, 27) is unverified.
+
+## Charge events (`game.player.charge`, Chronicle)
+
+`game.player.charge {character, level, flash, released, orb_ids, frame}` fires when a charge reaches a flash
+(`flash = true`: Toan's levels 1 and 2, Ruby, Ungaga and Goro at full flash) and when it is let go (`released = true,
+flash = false`). For Ruby a release carries `orb_ids`, the orb pool slots just fired (levels 1 and 2); other
+characters send an empty list. `combat.orb_damage_set` changes those orbs.
+
+## Walking allies in town (`party.town_menu_rule_set`, `party.town_ally_rules_set`, Chronicle)
+
+`party.town_active` and `party.town_set_active` work in any non-dungeon map (map number below 200), not only the five
+Georama towns; `town_set_active` still needs the player to be walking. Keys below are map numbers.
+
+**`party.town_menu_rule_set {allow, block_areas?, reset_on_map_change?}`** makes the town menu's Allies page switch the
+walking character itself, when `allow` is true, the map is not in `block_areas` and the character in front is recruited
+(max HP above 0; Toan always). It switches as `town_set_active` does (and reloads when back to walking), calls the
+game's save-to-memory (`EditSave`) first, plays the confirm sound and publishes `game.party.town_menu_select {character,
+previous, area}`. Anything else gets the game's refuse beep. `reset_on_map_change` puts Toan back on every map load.
+`allow = false` takes the rule back. One mod at a time.
+
+**`party.town_ally_rules_set {...}`** applies only while a character other than Toan walks. Fields left out are retail
+and `{}` clears all. One mod at a time.
+
+| Field | Effect |
+| --- | --- |
+| `stairs = false` | ladder and stairs event points are not used |
+| `event_points = false` | event-point triggers, doors included, are skipped |
+| `fishing = false` | the fishing event does not start; `game.fishing.refused` fires |
+| `house_doors` | `open`, `complete`, `complete_or_parts` or `blocked`: when a Georama house door opens |
+| `xiao_fp_height` | Xiao's first-person eye height (retail 14); the same entry as the constant of that name |
+| `fade_events = false` | house-completion and script fade events are refused |
+| `skip_event_init_maps = {...}` | no map-part event points are made at map init in those maps |
+| `event_blocks = {{map, interior?, outside?, program?, flag?, flag_value?}}` | the event program (any, if omitted) is refused in that map and interior (`outside = true`: only outside), while story flag `flag` equals `flag_value` |
+
+An `event_blocks` entry without `program` means walk-triggered events: it never refuses the map's own start event, so
+the map comes up with its init script. At a house or interior door those entries are asked before the door's side
+effects run; entries with a program are still checked when the event runs.

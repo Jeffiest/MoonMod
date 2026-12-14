@@ -19,6 +19,8 @@ Every operation named here is listed with its permission and per-game support in
 - [Run screens: choice panel, run menu, boss card (Chronicle)](#run-screens-choice-panel-run-menu-boss-card-chronicle)
 - [Map screen, kept maps and waypoints (`ui.map_open`, Chronicle)](#map-screen-kept-maps-and-waypoints-uimap_open-chronicle)
 - [Node sky in play (`ui.sky_open`, Chronicle)](#node-sky-in-play-uisky_open-chronicle)
+- [Field of view (`render.fov_scale_set`, Chronicle)](#field-of-view-renderfov_scale_set-chronicle)
+- [Message box (`ui.message_box`, Chronicle)](#message-box-uimessage_box-chronicle)
 
 ## Notices (`ui.notify`)
 
@@ -323,3 +325,20 @@ end)
   it (`ui.sky_closed` `{id}`). The engine changes nothing itself: the mod answers by opening the page again with the
   new states, which keeps the cursor on the node it was on. It opens only during dungeon play, and one mod's page at a
   time; `ui.sky_close()` takes it away, and unloading the mod does too.
+
+## Field of view (`render.fov_scale_set`, Chronicle)
+
+`render.fov_scale_set {scale = 0.5..2}` multiplies the x scale of the view matrix; 0.875 is Enhanced's wider view.
+Several mods multiply (the result is clamped to 0.5..2). `render.fov_scale_clear` and unloading restore 1.0. The reply
+is `{scale, effective}`.
+
+## Message box (`ui.message_box`, Chronicle)
+
+`ui.message_box {text, ms}` shows the dungeon's message window with the native message hidden. Colours are escapes
+`{white} {yellow} {cyan} {green} {gold} {highlight}` (the `^W` `^Y` style codes of the game's text are translated).
+It counts real time only while drawn, so `ms` is right at any frame rate (each draw counts the milliseconds since the
+last, capped at 250; a gap with nothing up counts as one 1/60 s frame). The reply's `frames` is the 60 Hz equivalent.
+`ui.message_box_close {}` takes this mod's box down now and the dungeon's own message comes back; the reply is
+`{closed}`, false when the mod had none up. It is released on unload, on return to the title and on a save load.
+
+`input.pad_get()` returns the game's own pad word, keyboard and gamepad together, as `{on, down}` of `PAD_*` bits.
