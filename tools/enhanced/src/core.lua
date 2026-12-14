@@ -134,6 +134,11 @@ function E.popup(text, ms)
   E.call("ui.notify", {message = msg})
 end
 
+-- Takes this mod's message box down now (the dungeon's own message comes back); a no-op on an engine without the op.
+function E.popup_close()
+  if E.has("ui.message_box_close") then return E.call("ui.message_box_close") end
+end
+
 -- Events and timers ------------------------------------------------------------------------------------------------
 local handlers = {}
 function E.on(name, fn)

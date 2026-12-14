@@ -136,6 +136,11 @@ function E.popup(text, ms)
   E.call("ui.notify", {message = msg})
 end
 
+-- Takes this mod's message box down now (the dungeon's own message comes back); a no-op on an engine without the op.
+function E.popup_close()
+  if E.has("ui.message_box_close") then return E.call("ui.message_box_close") end
+end
+
 -- Events and timers ------------------------------------------------------------------------------------------------
 local handlers = {}
 function E.on(name, fn)
@@ -3446,7 +3451,14 @@ E.feature("challenges", {"entities.query", "player.state"}, function()
   local function fountain(on)
     if on == not off then return end                        -- only send a change
     off = not on
-    if E.has("dungeons.fountain_heal_set") then E.call("dungeons.fountain_heal_set", {enabled = on}) end
+    if E.has("dungeons.fountain_heal_set") then
+      -- PNACH RS-76 pins healingSpeed at 10: the fountain tick does nothing, water included (thirst = false). An engine that
+      -- only knows {enabled} refuses the extra field: retry with the plain form (HP only).
+      if on then E.call("dungeons.fountain_heal_set", {enabled = true})
+      elseif not E.call("dungeons.fountain_heal_set", {enabled = false, thirst = false}) then
+        E.call("dungeons.fountain_heal_set", {enabled = false})
+      end
+    end
   end
 
   local function all_dead()                                       -- slots 0..7 all dead (enemieskilled == 8); empty slots count as dead
@@ -3776,6 +3788,15 @@ end)
 
 E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "items.owned"}, function()
   local pending
+  -- The floor is already built when the chests are read, so the edit goes in at once (now = true: the floor the player is on). A
+  -- queued edit is tagged with its floor and dropped by a build of another floor, so it is the fallback for the back floor while the
+  -- player is on the front (the engine refuses now there) and for engines without `now`.
+  local function put(a)
+    a.now = true
+    if E.call("dungeons.chests_set", a) then return end
+    a.now = nil
+    E.call("dungeons.chests_set", a)
+  end
 
   local function front(f, by_slot, c2)
     local d, floor = f.dungeon, f.floor
@@ -3863,7 +3884,7 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
         if any then
           p.front_done = true
           local chests = front(p.f, by, c2)
-          if #chests > 0 then E.call("dungeons.chests_set", {back_floor = false, chests = chests}) end
+          if #chests > 0 then put({back_floor = false, chests = chests}) end
         end
       end
     end
@@ -3875,7 +3896,7 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
       if any then
         p.back_done = true
         local chests = back(p.f, by)
-        if #chests > 0 then E.call("dungeons.chests_set", {back_floor = true, chests = chests}) end
+        if #chests > 0 then put({back_floor = true, chests = chests}) end
       end
     end
     if (p.front_done and (p.back_done or p.back_tries >= 100)) or (not p.front_done and p.tries >= 100) then
@@ -6150,6 +6171,7 @@ end
 E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
   local sent, runtime
   E.on("game.scene.entered", function() sent, runtime = nil, nil end)   -- a new floor may have dropped the formula: re-register
+  E.on_state_loaded(function() sent, runtime = nil, nil end)            -- a title return / save load clears the engine's weapon runtime
   E.every(E.ms(250), function()
     if not W.equipped("goro", 329) then
       if runtime then runtime = nil; E.call("player.weapon_runtime_clear") end   -- hand the attack back at once
@@ -6251,7 +6273,8 @@ E.feature("weapons_secret_armlet", {"dungeons.circles_get", "dungeons.circles_se
     if #out > 0 then
       local a = {circles = out}
       if back then a.back_floor = true end
-      E.call("dungeons.circles_set", a)
+      a.now = true                                      -- the floor is built: edit it now; a queued edit is only the fallback
+      if not E.call("dungeons.circles_set", a) then a.now = nil; E.call("dungeons.circles_set", a) end
     end
     return #out > 0
   end

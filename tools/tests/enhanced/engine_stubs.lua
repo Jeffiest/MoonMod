@@ -3,6 +3,10 @@
 -- argument let N-2, N-3, N-4, N-5 and the N-8 cases pass; these refuse what the engine refuses.
 --
 -- SOURCES (refreshed 2026-12-14 from the merged engine; refresh by re-reading the named function in the tree and diffing it against the check here):
+--   fixes    src/DC_Web-combat         claude/engine-fixes 0a56654 (review fixes M1-M8 on top of engine-merged 167b5a7): ui.message_box_close {} -> {closed},
+--                                      dungeons.fountain_heal_set {enabled, thirst?}, items.remove quick_slot/selected takes that slot only, typed constant ops vs
+--                                      game.constants_set ordered by load, queued chests_set/circles_set dropped on another floor / title / load (tagged with the floor),
+--                                      ChronicleSessionReset (message box, weapon runtime, queued edits cleared on title return and save load).
 --   merged   src/DC_Web-combat         claude/engine-merged 167b5a7   port/src/moonmod/{chronicle_adapter,engine_ops_moonmod,lua_runtime,audio_api}.cpp,
 --                                                                  include/moonmod/combat_formula.hpp, game/memorycardaccess.cpp (save events)
 --   It holds the three earlier branches, whose checks this file was first copied from (and whose numbers stay valid):
@@ -41,7 +45,8 @@
 local Stubs = {}
 
 Stubs.sources = {
-  merged = "claude/engine-merged 167b5a7",
+  merged = "claude/engine-fixes 0a56654",
+  earlier = "claude/engine-merged 167b5a7",
   shipped = "c9b0306",
 }
 
@@ -558,7 +563,9 @@ C["dungeons.deepest_floor_set"] = function(n, a, ctx)
   if not int_in(a.floor, -1, last) then return invalid(usage) end
 end
 C["dungeons.fountain_heal_set"] = function(n, a)
-  if n ~= 1 or not is_obj(a) or count(a) ~= 1 or type(a.enabled) ~= "boolean" then return invalid("expected {enabled = true or false}") end
+  local usage = "expected {enabled = true or false, thirst = true or false (default true)}"
+  if n ~= 1 or not is_obj(a) or type(a.enabled) ~= "boolean" or unknown_field(a, set_of("enabled", "thirst")) then return invalid(usage) end
+  if a.thirst ~= nil and type(a.thirst) ~= "boolean" then return invalid(usage) end
 end
 C["dungeons.bone_door_rule_set"] = function(n, a)
   if n ~= 1 or not is_obj(a) or count(a) ~= 1 or type(a.open_with) ~= "string" then return invalid("expected {open_with = \"square\" or \"default\"}") end
@@ -591,6 +598,8 @@ C["ui.message_box"] = function(n, a)
   if a.ms ~= nil and not int_in(a.ms, 100, 60000) then return invalid(usage) end
   if #a.text == 0 or #a.text > 400 or a.text:find("[^\n\32-\126]") then return invalid(usage) end   -- ASCII only, no control characters but a newline
 end
+
+C["ui.message_box_close"] = no_arguments("ui.message_box_close")
 
 -- world / story (shipped chronicle_adapter.cpp GetStoryValue / SetStoryValue / SetMapFlag)
 C["world.story_value_get"] = function(n, a)
@@ -831,7 +840,12 @@ end
 D["dungeons.circles_set"] = function(X, a) X.circle_sets = X.circle_sets or {}; X.circle_sets[#X.circle_sets + 1] = a; return {queued = true} end
 D["dungeons.clown_rewards_set"] = function(X, a) X.clown = a; return {big = type(a.big) == "table" and #a.big or 1, small = type(a.small) == "table" and #a.small or 1} end
 D["dungeons.deepest_floor_set"] = function(X, a) X.deepest = X.deepest or {}; X.deepest[a.dungeon] = a.floor; return {dungeon = a.dungeon, floor = a.floor, changed = true} end
-D["dungeons.fountain_heal_set"] = function(X, a) X.fountain = a.enabled; return {enabled = a.enabled} end
+D["dungeons.fountain_heal_set"] = function(X, a)
+  X.fountain = a.enabled
+  X.fountain_thirst = a.enabled and true or a.thirst ~= false
+  return {enabled = a.enabled, thirst = X.fountain_thirst}
+end
+D["ui.message_box_close"] = function(X) return {closed = false} end
 D["dungeons.bone_door_rule_set"] = function(X, a) X.bone_door = a.open_with; return {open_with = a.open_with} end
 D["dungeons.leave"] = function(X) X.left = (X.left or 0) + 1; return {queued = true, from = "floor"} end
 D["game.return_to_title"] = function(X) X.title = (X.title or 0) + 1; return {queued = true} end

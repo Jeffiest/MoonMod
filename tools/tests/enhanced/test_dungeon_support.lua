@@ -153,7 +153,7 @@ function S.new_game(T, opts)
     ["dungeons.chests_set"] = function(a) rec("chests_set", a); st.chests_set = a; st.sets = st.sets or {}; st.sets[a.back_floor and "back" or "front"] = a end,
     ["dungeons.clown_rewards_set"] = function(a) rec("clown", a); st.clown = a end,
     ["dungeons.deepest_floor_set"] = function(a) rec("deepest", a) end,
-    ["dungeons.fountain_heal_set"] = function(a) rec("fountain", a); st.fountain = a.enabled end,
+    ["dungeons.fountain_heal_set"] = function(a) rec("fountain", a); st.fountain = a.enabled; st.fountain_args = a end,
     ["dungeons.leave"] = function() rec("leave", {}); st.left = (st.left or 0) + 1 end,
     ["player.tuning_set"] = function(a) rec("tuning", a); st.tuning = a end,
     ["combat.register_player_formula"] = function(a) rec("formula", a); st.formula = a end,

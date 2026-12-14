@@ -203,6 +203,7 @@ end
 E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
   local sent, runtime
   E.on("game.scene.entered", function() sent, runtime = nil, nil end)   -- a new floor may have dropped the formula: re-register
+  E.on_state_loaded(function() sent, runtime = nil, nil end)            -- a title return / save load clears the engine's weapon runtime
   E.every(E.ms(250), function()
     if not W.equipped("goro", 329) then
       if runtime then runtime = nil; E.call("player.weapon_runtime_clear") end   -- hand the attack back at once
@@ -304,7 +305,8 @@ E.feature("weapons_secret_armlet", {"dungeons.circles_get", "dungeons.circles_se
     if #out > 0 then
       local a = {circles = out}
       if back then a.back_floor = true end
-      E.call("dungeons.circles_set", a)
+      a.now = true                                      -- the floor is built: edit it now; a queued edit is only the fallback
+      if not E.call("dungeons.circles_set", a) then a.now = nil; E.call("dungeons.circles_set", a) end
     end
     return #out > 0
   end

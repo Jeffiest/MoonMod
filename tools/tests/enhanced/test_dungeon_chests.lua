@@ -44,6 +44,7 @@ return function(T)
     build(g)
     local set = g.st.chests_set
     check(set ~= nil and set.back_floor == false, "chests_set called for the front floor")
+    eq(set.now, true, "the built floor is edited at once (now = true), not queued for a later build")
     eq(#set.chests, 8, "eight chests (CC:406)")
     eq(set.chests[1].index, 2, "the map and crystal chests are skipped")
     eq(set.chests[8].index, 9, "...and the ninth chest is left alone")

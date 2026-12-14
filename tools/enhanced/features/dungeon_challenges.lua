@@ -57,7 +57,14 @@ E.feature("challenges", {"entities.query", "player.state"}, function()
   local function fountain(on)
     if on == not off then return end                        -- only send a change
     off = not on
-    if E.has("dungeons.fountain_heal_set") then E.call("dungeons.fountain_heal_set", {enabled = on}) end
+    if E.has("dungeons.fountain_heal_set") then
+      -- PNACH RS-76 pins healingSpeed at 10: the fountain tick does nothing, water included (thirst = false). An engine that
+      -- only knows {enabled} refuses the extra field: retry with the plain form (HP only).
+      if on then E.call("dungeons.fountain_heal_set", {enabled = true})
+      elseif not E.call("dungeons.fountain_heal_set", {enabled = false, thirst = false}) then
+        E.call("dungeons.fountain_heal_set", {enabled = false})
+      end
+    end
   end
 
   local function all_dead()                                       -- slots 0..7 all dead (enemieskilled == 8); empty slots count as dead

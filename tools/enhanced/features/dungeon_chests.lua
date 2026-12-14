@@ -72,6 +72,15 @@ end)
 
 E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "items.owned"}, function()
   local pending
+  -- The floor is already built when the chests are read, so the edit goes in at once (now = true: the floor the player is on). A
+  -- queued edit is tagged with its floor and dropped by a build of another floor, so it is the fallback for the back floor while the
+  -- player is on the front (the engine refuses now there) and for engines without `now`.
+  local function put(a)
+    a.now = true
+    if E.call("dungeons.chests_set", a) then return end
+    a.now = nil
+    E.call("dungeons.chests_set", a)
+  end
 
   local function front(f, by_slot, c2)
     local d, floor = f.dungeon, f.floor
@@ -159,7 +168,7 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
         if any then
           p.front_done = true
           local chests = front(p.f, by, c2)
-          if #chests > 0 then E.call("dungeons.chests_set", {back_floor = false, chests = chests}) end
+          if #chests > 0 then put({back_floor = false, chests = chests}) end
         end
       end
     end
@@ -171,7 +180,7 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
       if any then
         p.back_done = true
         local chests = back(p.f, by)
-        if #chests > 0 then E.call("dungeons.chests_set", {back_floor = true, chests = chests}) end
+        if #chests > 0 then put({back_floor = true, chests = chests}) end
       end
     end
     if (p.front_done and (p.back_done or p.back_tries >= 100)) or (not p.front_done and p.tries >= 100) then

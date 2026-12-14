@@ -331,6 +331,17 @@ return function(T)
     eq(g.fake.s.save_writes, nil, "saving with no live state writes nothing")
   end
 
+  do -- E.popup_close: ui.message_box_close when the engine has it, a no-op otherwise
+    local closed = 0
+    local g = T.new_game({core_only = true, supports = {"ui.message_box_close"}})
+    g.fake:engine_ops({"ui.message_box_close"}, {["ui.message_box_close"] = function() closed = closed + 1; return {closed = true} end})
+    g.E.popup_close()
+    eq(closed, 1, "popup_close calls ui.message_box_close")
+    local g2 = T.new_game({core_only = true})
+    g2.E.popup_close()
+    eq(#g2.fake:error_logs(), 0, "an engine without the op: nothing happens")
+  end
+
   do -- autosave: slot_id "auto" is its own store and never moves the numbered slot
     local g = T.new_game({core_only = true, supports = SAVE_EVENTS})
     local E, fake = g.E, g.fake
