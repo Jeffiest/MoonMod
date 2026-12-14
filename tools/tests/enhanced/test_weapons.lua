@@ -51,7 +51,10 @@ return function(T)
       if a.elem then w.elements = d(a.elem) end
       if a.vs_monster then w.monster_effectiveness = d(a.vs_monster) end
       if a.flags then w.flags = a.flags end
-      if a.hole_num then w.socket_count = a.hole_num end
+      if a.hole then
+        w.hole = a.hole; w.socket_count = 0
+        for _, h in ipairs(a.hole) do if h ~= 0 then w.socket_count = w.socket_count + 1 end end
+      end
       if a.buildup_mask0 then w.build_up_masks[1] = a.buildup_mask0 end
       if a.buildup_mask1 then w.build_up_masks[2] = a.buildup_mask1 end
       return {item_no = a.id, changed = true}
@@ -77,6 +80,8 @@ return function(T)
     eq(W.defs[311].flags, 16 << 8, "Matador critical")
     eq(W.defs[271].socket_count, 3, "Heaven's Cloud third socket")
     eq(W.defs[357].socket_count, 4, "Babel's Spear fourth socket")
+    T.deep_eq(W.defs[271].hole, {2, 1, 1, 0, 0, 0}, "Heaven's Cloud hole[] (W-01: sockets via hole, not hole_num)")
+    T.deep_eq(W.defs[357].hole, {2, 1, 1, 1, 0, 0}, "Babel's Spear hole[]")
     eq(W.defs[292].monster_effectiveness[10], 8, "7 Branch mage 8")
     eq(W.defs[298].stat_caps.attack, 999, "Chronicle 2 max attack 999")
     eq(W.defs[333].build_up_masks[1], 8200, "Bandit's Ring build-up (Int at +0)")
@@ -178,30 +183,32 @@ return function(T)
       end)
       g.fake:define_op("weapons.stats_set", function(a)
         local w = W.defs[a.id].instances
-        for _, i in ipairs(w) do if i.slot == a.slot then for _, k in ipairs({"attack", "endurance", "speed", "magic"}) do if a[k] then i.stats[k] = a[k] end end end end
+        for _, i in ipairs(w) do if i.slot == a.slot then
+          if a.level then i.level = a.level end
+          for _, k in ipairs({"attack", "endurance", "speed", "magic"}) do if a[k] then i.stats[k] = a[k] end end end end
         return {changed = true}
       end)
     end})
-    g:tick(30)
+    g:tick(130)
     eq(W.defs[258].instances[1].stats.attack, 20, "no sphere: nothing changes")
     att.toan0 = {slot = 0, occupied = true, item_no = 90, sphere_weapon_no = 0}
     att.toan1 = {slot = 0, occupied = true, item_no = 90, sphere_weapon_no = 0}
-    g:tick(30)
+    g:tick(130)
     local s = W.defs[258].instances[1].stats
     eq(s.attack, 23, "PW-10 empty sphere: +5-level (3) attack")
     eq(s.magic, 8, "magic +3")
-    g:tick(60)
+    g:tick(130)
     eq(W.defs[258].instances[1].stats.attack, 23, "applied once")
     -- D4: removing the sphere reverts the SAME weapon, and slot 1's state is untouched
     att.toan0 = nil
-    g:tick(30)
+    g:tick(130)
     eq(W.defs[258].instances[1].stats.attack, 20, "sphere removed: the weapon is reverted")
     eq(W.defs[260].instances[1].stats.attack, 33, "D4: the other weapon keeps its +3 (no cross-slot reset)")
     att.toan1 = nil
-    g:tick(30)
+    g:tick(130)
     eq(W.defs[260].instances[1].stats.attack, 30, "the other weapon reverts later with its own stored value")
     att.toan0 = {slot = 0, occupied = true, item_no = 90, sphere_weapon_no = 7}
-    g:tick(30)
+    g:tick(130)
     eq(W.defs[258].instances[1].stats.attack, 20, "a synthesised sphere does not count")
   end
 
@@ -344,23 +351,26 @@ return function(T)
       g.fake:define_op("combat.status_add", function(a) stops[#stops + 1] = a; return {} end)
     end})
     dungeon_world(g, "ungaga", 356)
+    g:tick(10)   -- baseline HP
     g.E.rng.next = function() return 10 end
-    g.fake:emit("game.player.hit", {character = "ungaga", damage = 5})
+    g.fake.s.chars.ungaga.hp = g.fake.s.chars.ungaga.hp - 5   -- any HP drop (not only a hit event)
+    g:tick(10)
     check(g.fake.s.chars.ungaga.status.stamina, "RS-52 30%: Stamina when hurt")
     g.fake.s.chars.ungaga.status.stamina = nil
     g.E.rng.next = function() return 30 end
-    g.fake:emit("game.player.hit", {character = "ungaga", damage = 5})
+    g.fake.s.chars.ungaga.hp = g.fake.s.chars.ungaga.hp - 5
+    g:tick(10)
     check(not g.fake.s.chars.ungaga.status.stamina, "roll 30 is not < 30")
     dungeon_world(g, "ungaga", 357)
     local a = g.fake:spawn_monster({hp = 50})
     local b = g.fake:spawn_monster({hp = 50, revealed = false})
     g.E.rng.next = function() return 5 end
     g.fake:emit("game.enemy_hit", {attacker = "ungaga", native_weapon_id = 357, entity = g.fake:handle(a), damage = 1})
-    eq(#stops, 1, "RS-53 6%: stop every rendered enemy")
+    eq(#stops, 2, "RS-53 6%: stop every enemy on the floor (state == 2; the fake cannot tell unrevealed ones, the engine refuses them)")
     eq(stops[1].duration_frames, 300, "5 s stop")
     g.E.rng.next = function() return 6 end
     g.fake:emit("game.enemy_hit", {attacker = "ungaga", native_weapon_id = 357, entity = g.fake:handle(a), damage = 1})
-    eq(#stops, 1, "roll 6 does not proc")
+    eq(#stops, 2, "roll 6 does not proc")
     -- Supernova: 11% (<= 10), effect by Next(4)
     stops = {}
     dungeon_world(g, "osmond", 373)

@@ -22,16 +22,18 @@ return function(T)
     g.mod.on_load()
     return g
   end
-  local function area(g, a) g.fake.s.area_id = a end
+  -- The rules are keyed on MapNo (world.get().map_no, present in town only); area_id is the last dungeon (0..6).
+  local function area(g, m) g.fake.s.map_no = m; g.fake.s.area_id = 5 end     -- last dungeon 5, whatever the town
   local function moved(g, from, to)
     area(g, to)
-    g:emit("game.world.location_changed", {area_id = to, previous = {area_id = from}})
+    g:tick(15)                                  -- the map poll runs every quarter second
   end
 
   -- TQ-01 / RS-71 ---------------------------------------------------------------------------------------------------
   do
     local g = new()
-    T.deep_eq(g.rec.menu_rules[1], {allow = true, block_areas = {4}}, "the menu rule: allowed, blocked in area 4")
+    T.deep_eq(g.rec.menu_rules[1], {allow = true, block_areas = {4}}, "the menu rule: allowed, blocked in MapNo 4")
+    T.deep_eq(g.rec.menu_rules[2], {allow = true, block_areas = {4}, reset_on_map_change = true}, "and the engine's reset-to-Toan option is asked for")
     area(g, 0)
     g:emit("game.party.town_menu_select", {character = "xiao"})
     eq(g.fake.s.town_active, "xiao", "choosing Xiao in the Allies menu walks as Xiao")
@@ -40,23 +42,76 @@ return function(T)
     g.fake.s.chars.ruby.max_hp = 0
     g:emit("game.party.town_menu_select", {character = "ruby"})
     eq(g.fake.s.town_active, "toan", "an ally who has not joined is refused")
-    area(g, 4)
+    area(g, 4); g:tick(15)
     g:emit("game.party.town_menu_select", {character = "goro"})
-    eq(g.fake.s.town_active, "toan", "area 4 blocks the switch")
+    eq(g.fake.s.town_active, "toan", "MapNo 4 (the factory) blocks the switch")
     check(#g.fake:error_logs() == 0, "no error")
   end
 
-  do -- Toan restored when the area changes
+  do -- the dungeon last entered is not the map: last dungeon 4 must not block the towns (finding 12)
+    local g = new()
+    g.fake.s.map_no = 1; g.fake.s.area_id = 4
+    g:tick(15)
+    g:emit("game.party.town_menu_select", {character = "goro"})
+    eq(g.fake.s.town_active, "goro", "area_id 4 (Moon Sea last entered) does not block a town")
+  end
+
+  do -- the menu is open: town_set_active is refused until walking again; the choice is retried (finding 13)
+    local g = new()
+    area(g, 0)
+    local walking = false
+    g.fake:define_op("party.town_set_active", function(a)
+      if not walking then return nil, {code = "failed", message = "town character selection requires an active town scene"} end
+      if g.fake.s.chars[a.id].max_hp <= 0 then return nil, {code = "failed", message = "the selected character has not joined the native party"} end
+      g.fake.s.town_active = a.id; return {active = a.id}
+    end)
+    g:emit("game.party.town_menu_select", {character = "ruby"})
+    g:tick(60)
+    eq(g.fake.s.town_active, "toan", "refused while the menu is open")
+    walking = true
+    g:tick(20)
+    eq(g.fake.s.town_active, "ruby", "applied on the first tick after the menu closes")
+    local n = g.fake:call_count("party.town_set_active")
+    g:tick(60)
+    eq(g.fake:call_count("party.town_set_active"), n, "and the retry stops")
+    check(#g.fake:error_logs() == 0, "no error")
+  end
+
+  do -- the engine may send the menu cursor index (RS-71's native value) instead of an id
+    local g = new()
+    area(g, 0)
+    g:emit("game.party.town_menu_select", {character = 2})
+    eq(g.fake.s.town_active, "goro", "cursor 2 = Goro")
+  end
+
+  do -- Toan restored when the MapNo changes (TownCharacter.cs:859-912); a town-to-town move leaves area_id unchanged
     local g = new()
     area(g, 0)
     g:emit("game.party.town_menu_select", {character = "goro"})
     eq(g.fake.s.town_active, "goro", "Goro walks")
-    g:emit("game.world.location_changed", {area_id = 0, previous = {area_id = 0}})
-    eq(g.fake.s.town_active, "goro", "same area: stays")
+    g:tick(30)
+    eq(g.fake.s.town_active, "goro", "same map: stays")
     moved(g, 0, 1)
-    eq(g.fake.s.town_active, "toan", "area change restores Toan (TownCharacter.cs:859-912)")
-    g:emit("game.world.location_changed", {area_id = 2})
-    eq(g.fake.s.town_active, "toan", "an event with no previous snapshot does nothing")
+    eq(g.fake.s.town_active, "toan", "map change restores Toan")
+    g:emit("game.party.town_menu_select", {character = "xiao"})
+    g.fake.s.map_no = 33                       -- a house of the same town
+    g:tick(15)
+    eq(g.fake.s.town_active, "toan", "an interior counts as a map change")
+  end
+
+  do -- the restore retries until the new map is walkable (town_set_active refused while loading)
+    local g = new()
+    area(g, 0)
+    g:emit("game.party.town_menu_select", {character = "goro"})
+    local walking = false
+    g.fake:define_op("party.town_set_active", function(a)
+      if not walking then return nil, {code = "failed", message = "town character selection requires an active town scene"} end
+      g.fake.s.town_active = a.id; return {active = a.id}
+    end)
+    g.fake.s.map_no = 2; g:tick(15)
+    eq(g.fake.s.town_active, "goro", "not walkable yet")
+    walking = true; g:tick(30)
+    eq(g.fake.s.town_active, "toan", "Toan restored on the first walking tick")
   end
 
   do -- off on an engine without E18
@@ -70,36 +125,47 @@ return function(T)
     local g = new({}, function(g) area(g, 0) end)
     local r = g.rec.rules[#g.rec.rules]
     T.deep_eq(r, {stairs = false, event_points = true, fishing = false, house_doors = "complete_or_parts", xiao_fp_height = 5.0},
-              "Norune: no stairs, fishing off, Xiao first-person height 5.0, event points on")
+              "Norune (MapNo 0): no stairs, fishing off, Xiao first-person height 5.0, event points on")
     moved(g, 0, 14)
     r = g.rec.rules[#g.rec.rules]
     eq(r.event_points, false, "Brownboo (14): event points off")
     eq(r.fishing, true, "Brownboo: fishing allowed")
     for _, a in ipairs({11, 13, 33, 35, 37}) do
       moved(g, 0, a)
-      eq(g.rec.rules[#g.rec.rules].event_points, false, "area " .. a .. ": event points off")
+      eq(g.rec.rules[#g.rec.rules].event_points, false, "MapNo " .. a .. ": event points off")
     end
     for _, a in ipairs({0, 1, 19, 3}) do
       moved(g, 5, a)
-      eq(g.rec.rules[#g.rec.rules].fishing, false, "area " .. a .. ": fishing off")
+      eq(g.rec.rules[#g.rec.rules].fishing, false, "MapNo " .. a .. ": fishing off")
     end
     moved(g, 0, 2)
     r = g.rec.rules[#g.rec.rules]
     check(r.fishing and r.event_points, "Queens: both allowed")
-    eq(T.Fake ~= nil, true, "fake present")
+    local n = #g.rec.rules
+    g:tick(60)
+    eq(#g.rec.rules, n, "rules are re-sent on a map change only")
   end
 
-  do -- event blocks: wired, empty by default, skip only for an ally
+  do -- event blocks: wired, empty by default, skip only for an ally, only in their map, only while the condition holds
     local g = new({}, function(g) area(g, 0) end)
     local fn = g.rec.overrides["native.event.run"]
     check(type(fn) == "function", "native.event.run override installed")
     eq(fn({program_no = 120}).handled, false, "unknown programs run (tables are empty: verify in game)")
-    g.E.town.event_blocks.jibubu_talk[1] = 120
+    local flag = true
+    g.E.town.event_blocks.jibubu_talk[1] = {program_no = 120, map_no = 33, when = function() return flag end}
     g.E.town.rebuild_blocks()
-    eq(fn({program_no = 120}).handled, false, "Toan walking: the event runs")
     g:emit("game.party.town_menu_select", {character = "xiao"})
-    eq(fn({program_no = 120}).handled, true, "an ally walking: the listed program is skipped")
+    area(g, 33)
+    eq(fn({program_no = 120}).handled, true, "an ally walking in MapNo 33: the listed program is skipped")
     eq(fn({program_no = 121}).handled, false, "other programs run")
+    flag = false
+    eq(fn({program_no = 120}).handled, false, "the C# condition no longer holds: runs")
+    flag = true
+    area(g, 35)
+    eq(fn({program_no = 120}).handled, false, "the same program number in another map runs")
+    area(g, 33)
+    g.fake.s.town_active = "toan"
+    eq(fn({program_no = 120}).handled, false, "Toan walking: the event runs")
   end
 
   do -- talk camera table kept for the engine
@@ -111,13 +177,15 @@ return function(T)
   -- TQ-05 / 09 / 10 / 11 text ------------------------------------------------------------------------------------------
   do
     local g = new()
-    eq(g.fake:call_count("text.set"), 0, "with no message keys known nothing is set")
+    eq(g.fake:call_count("text.set"), 51, "the real keys (data/text_keys.lua): intro, Fairy King, 49 finished lines are set at load")
     local c = g.E.town.text_counts
-    check(c.skipped > 40, "all lines are skipped and counted (" .. tostring(c.skipped) .. ")")
+    eq(c.skipped, 0, "none skipped")
+    eq(g.E.town.TEXT_KEYS, g.E.data.text_keys, "TEXT_KEYS is the generated key table")
   end
   do
     local g = new({}, function(g)
-      local K = g.E.town.TEXT_KEYS
+      local K = {fishing_disabled = {}, finished = {norune = {}, matataki = {}, queens = {}, muska = {}}}
+      g.E.town.TEXT_KEYS = K
       K.intro = "gedit.e01.e01talk.1"
       K.fairy_king_renee = "gedit.e01.e01talk.2"
       K.fishing_disabled[0] = "gedit.e01.e01talk.3"
@@ -125,9 +193,17 @@ return function(T)
     end)
     check(g.fake:text("gedit.e01.e01talk.1"):find("An Enhanced journey!!", 1, true), "intro text set")
     check(g.fake:text("gedit.e01.e01talk.2"):find("call your allies everywhere", 1, true), "Fairy King text set")
-    eq(g.fake:text("gedit.e01.e01talk.3"), "Only {name1} is able to fish here.", "fishing-disabled text for Norune")
+    eq(g.fake:text("gedit.e01.e01talk.3"), nil, "the fishing text is not set while Toan walks (finding 22)")
+    area(g, 0)
+    g:emit("game.party.town_menu_select", {character = "xiao"})
+    eq(g.fake:text("gedit.e01.e01talk.3"), "Only {name1} is able to fish here.", "an ally chosen: the fishing-disabled text for Norune is set")
+    g:emit("game.party.town_menu_select", {character = "toan"})
+    eq(g.fake:text("gedit.e01.e01talk.3"), nil, "Toan again: the text is cleared")
+    g:emit("game.party.town_menu_select", {character = "goro"})
+    moved(g, 0, 1)
+    eq(g.fake:text("gedit.e01.e01talk.3"), nil, "a map change back to Toan clears it")
     check(g.fake:text("gedit.e01.e01talk.4"):find("Fighting is what a person lives for", 1, true), "Macho's finished line set")
-    eq(g.E.town.text_counts.set, 4, "four set")
+    eq(g.E.town.text_counts.set, 3, "three set at load (the fishing text waits for an ally)")
   end
 
   -- TQ-24 -------------------------------------------------------------------------------------------------------------
@@ -140,10 +216,12 @@ return function(T)
   do
     local g = new()
     eq(g.E.town.game_cleared(), false, "not cleared at first")
+    g:tick(120)
+    eq(g.E.town.game_cleared(), false, "an ordinary map does not clear")
     g:emit("game.world.location_changed", {area_id = 5, previous = {area_id = 4}})
-    eq(g.E.town.game_cleared(), false, "ordinary area change does not clear")
-    g:emit("game.world.location_changed", {area_id = -1, previous = {area_id = 51}})
-    eq(g.E.town.game_cleared(), true, "the credits (area -1) set the cleared flag")
+    eq(g.E.town.game_cleared(), false, "area_id never means the credits")
+    g:emit("game.world.location_changed", {area_id = 0, map_no = -1})
+    eq(g.E.town.game_cleared(), true, "the credits (map_no -1 in the event) set the cleared flag")
     eq(g.fake:slot_data("slot:1:7").flags.game_cleared, true, "and it is saved")
   end
   do -- Demon Shaft lock with a known story value
@@ -155,7 +233,7 @@ return function(T)
     g:emit("game.world.location_changed", {area_id = 1, previous = {area_id = 0}})
     T.deep_eq(sets[#sets], {id = 7, value = 0}, "not cleared: the visit count is held at 0")
     g.sv = 0
-    g:emit("game.world.location_changed", {area_id = -1, previous = {area_id = 51}})
+    g:emit("game.world.location_changed", {area_id = 0, map_no = -1})
     T.deep_eq(sets[#sets], {id = 7, value = 1}, "credits: visit count raised to 1")
     local n = #sets
     g:emit("game.world.location_changed", {area_id = 1, previous = {area_id = 0}})
@@ -167,10 +245,14 @@ return function(T)
     local g = new()
     local sets = {}
     g.fake:define_op("world.map_flag_set", function(a) sets[#sets + 1] = a; return {} end)
-    g:emit("game.world.location_changed", {area_id = 3, previous = {area_id = 0}})
+    area(g, 3); g:tick(15)
     eq(#sets, 0, "Jibubu flag unknown (nil): nothing written")
     g.E.town.credits_config(nil, {map_id = 3, flag_id = 9})
-    g:emit("game.world.location_changed", {area_id = 3, previous = {area_id = 0}})
-    T.deep_eq(sets[1], {map_id = 3, flag_id = 9, value = true}, "with a flag id, entering Muska Racka sets it")
+    area(g, 0); g:tick(15)
+    area(g, 3); g:tick(15)
+    T.deep_eq(sets[1], {map_id = 3, flag_id = 9, value = true}, "with a flag id, entering MapNo 3 (Muska Racka) sets it")
+    local n = #sets
+    g.fake.s.area_id = 3; area(g, 1); g.fake.s.area_id = 3; g:tick(15)
+    eq(#sets, n, "area_id 3 (last dungeon Sun & Moon) alone does nothing")
   end
 end

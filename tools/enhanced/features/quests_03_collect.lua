@@ -85,8 +85,9 @@ E.feature("TQ-14", {"characters.talk_override", "game.npc.talk", "game.fish.caug
     Q.set("mint_complete", 1)
     if Q.has_item(SAVING_BOOK, true, true) then return T.already_has_reward end
     local first = Q.get("mint_reward") == 0
-    if not Q.give(SAVING_BOOK) then return nil end
-    Q.set("mint_reward", 1)
+    -- With a full bag Q.give notifies and the reward flag stays unset; the text is shown either way, as the C# always shows it
+    -- (otherwise no later hook matches Mint and the stock line would play).
+    if Q.give(SAVING_BOOK) then Q.set("mint_reward", 1) end
     return first and T.complete_reward or T.lost_reward_reclaim
   end)
   Q.ensure_talk()

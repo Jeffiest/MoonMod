@@ -8,6 +8,8 @@
 --   message file next loads.
 -- The text itself comes from E.data.dialogue_town (already in language-file notation).
 --
+-- TQ-09's fishing text is set per walker, not at load (see fishing_text below).
+--
 -- KEYS: the message keys cannot be derived here. No lang-export of the disc is available on this machine (DC_Web
 -- documents `darkcloud --export-text`, which needs the user's own data). Every entry is nil = verify in game: run the
 -- export, find the message of the original line (Enhanced's own byte addresses name them: intro 0x20370A4E; Fairy
@@ -21,15 +23,11 @@
 -- current ops. Needs an engine option "name token 1 = town walker" (report).
 
 E.town = E.town or {}
-E.town.TEXT_KEYS = {
-  intro = nil,                 -- TQ-11, verify in game
-  fairy_king_renee = nil,      -- TQ-10, verify in game
-  fishing_disabled = {         -- TQ-09, per area id; verify in game
-    [0] = nil, [1] = nil, [19] = nil, [3] = nil,
-  },
-  finished = {                 -- TQ-05: finished[area_name][npc] = key; verify in game (49 entries, all nil)
-    norune = {}, matataki = {}, queens = {}, muska = {},
-  },
+-- The keys come from data/text_keys.lua (lang-export of the PAL data, plan/text-keys.md); tests may overwrite fields.
+E.town.TEXT_KEYS = E.data.text_keys or {
+  intro = nil, fairy_king_renee = nil,
+  fishing_disabled = {[0] = nil, [1] = nil, [19] = nil, [3] = nil},   -- per MapNo
+  finished = {norune = {}, matataki = {}, queens = {}, muska = {}},
 }
 
 E.feature("town_text", {"text.set"}, function(E)
@@ -48,9 +46,27 @@ E.feature("town_text", {"text.set"}, function(E)
 
   put(KEYS.intro, texts.intro_norune_new_game)                       -- Dialogues.cs:1842
   put(KEYS.fairy_king_renee, texts.fairy_king_renee_house)           -- Dialogues.cs:1778
-  for name, text in pairs(texts.fishing_disabled) do                 -- Dialogues.cs:1698
-    put(KEYS.fishing_disabled[AREA_OF_FISHING_TEXT[name]], text)
+  -- TQ-09: "Only Toan is able to fish here." is Enhanced's text only while an ally walks (TownCharacter.cs:1069-1096,
+  -- Dialogues.cs:1696-1715; the map reload restores the original for Toan). text.set lasts while the mod is loaded and
+  -- applies on the next message-file load, so it is set when an ally is chosen (before the map reload that follows) and
+  -- cleared when Toan walks again (town_allies tells the walker, E.town.walker_changed). Review finding 22.
+  local fishing_set = false
+  local function fishing_text(ally)
+    if ally == fishing_set then return end
+    fishing_set = ally
+    for name, text in pairs(texts.fishing_disabled) do
+      local key = KEYS.fishing_disabled[AREA_OF_FISHING_TEXT[name]]
+      if not key then
+        if ally then skipped = skipped + 1 end
+      elseif ally then
+        local ok, err = E.call("text.set", {key = key, text = text})
+        if not ok then E.log("warn", "town_text: " .. key .. " not set: " .. tostring(err and err.message)) end
+      else
+        E.call("text.clear", {key = key})
+      end
+    end
   end
+  table.insert(E.town.walker_listeners, function(id) fishing_text(id ~= "toan") end)
   for area, rows in pairs(finished) do                               -- Dialogues.cs:3143-3204
     for _, row in ipairs(rows) do
       put(KEYS.finished[area] and KEYS.finished[area][row.npc], row.text)

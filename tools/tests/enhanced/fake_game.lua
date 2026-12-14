@@ -213,6 +213,8 @@ function F.new(opts)
   local known_events = {["game.tick"] = true, ["game.scene.entered"] = true, ["game.scene.will_enter"] = true,
                         ["runtime.loaded"] = true, ["settings.changed"] = true, ["game.party.active_changed"] = true,
                         ["game.enemy_defeated"] = true}
+  -- Op paths are "domain.op"; event names start with game., runtime. or settings.
+  local function is_event(path) return path:match("^game%.") or path:match("^runtime%.") or path:match("^settings%.") end
 
   local game = {}
   local function define(path, fn)
@@ -258,7 +260,8 @@ function F.new(opts)
     return true
   end)
   define("save.slot_id", function()
-    if S.slot then return {slot_id = S.slot.slot_id, slot_generation = S.slot.slot_generation} end
+    -- A sandbox / visit session belongs to no save slot (chronicle_adapter.cpp:13465).
+    if S.slot and not S.session then return {slot_id = S.slot.slot_id, slot_generation = S.slot.slot_generation} end
     return {}                            -- both fields nil (runtime.md:50)
   end)
 
@@ -386,16 +389,17 @@ function F.new(opts)
     if a ~= nil then return invalid("items.owned takes no arguments") end
     if not status_ok() then return failed("the game has no active save inventory") end
     local seen, items = {}, {}
-    local function note(no)
+    local function note(no, slot)
       if no and not seen[no] then
         seen[no] = true
         local c = count_of(no)
-        if c > 0 then items[#items + 1] = {id = item_id(no), item_no = no, count = c, name = S.item_defs[no] or ("Item " .. no)} end
+        -- first_slot: index into item_pack.item[] (0-based), only for bag cells; quick-slot-only items have none
+        if c > 0 then items[#items + 1] = {id = item_id(no), item_no = no, count = c, name = S.item_defs[no] or ("Item " .. no), first_slot = slot} end
       end
     end
-    for _, st in ipairs(S.bag) do note(st.item_no) end
+    for i, st in ipairs(S.bag) do note(st.item_no, i - 1) end
     for _, q in ipairs(S.quick) do note(q.item_no) end
-    return {items = items, attachments = {}}      -- the attachment board is not modelled
+    return {items = items}      -- like the engine: attachments are never listed here (items.attachments_bag has them)
   end)
   define("items.quick_slots", function(a)
     if a ~= nil then return invalid("items.quick_slots takes no arguments") end
@@ -734,7 +738,8 @@ function F.new(opts)
   end)
   local function char_def(id)
     local c = S.chars[id]
-    return {id = id, character_id = char_no(id), kind = "playable", in_party = c.in_party, active = S.active == id, hp = c.hp, max_hp = c.max_hp}
+    return {id = id, character_id = char_no(id), kind = "playable", in_party = c.in_party, active = S.active == id, hp = c.hp, max_hp = c.max_hp,
+            defense = c.defense or 0, max_water = c.max_water}
   end
   define("characters.list", function(a)
     if a ~= nil then return invalid("characters.list takes no arguments") end
@@ -863,10 +868,13 @@ function F.new(opts)
   define("world.get", function(a)
     if a ~= nil then return invalid("world.get takes no arguments") end
     if not status_ok() then return failed(NOSAVE) end
+    if S.world_fail then return failed(S.world_fail) end       -- e.g. "the saved world area id is out of range" (cur_georama -1)
     local in_dun = S.context == "dungeon"
+    -- Real engine (chronicle_adapter.cpp:2800-2840): area_id = cur_georama = the dungeon last entered (0..6); in a town
+    -- (edit mode) map_no/town_map = MapNo (0..3 towns, 4 factory, 14, 19, 23, 38, interiors 11/13/33/35/37), absent elsewhere.
     local r = {context = in_dun and "dungeon" or "georama", day = S.day, area_id = S.area_id or 0,
                map_id = in_dun and S.dungeon_id or (S.area_id or 0), dungeon_id = in_dun and S.dungeon_id or nil,
-               floor_id = in_dun and S.floor or nil,
+               floor_id = in_dun and S.floor or nil, map_no = S.context == "town" and (S.map_no or 0) or nil,
                time = {fraction = S.time_fraction, native_time = S.time_fraction * 12, native_cycle_hours = 12}}
     if in_dun then r.back_floor = S.back_floor; r.walking = true; r.room_count = 6; r.floor_seed = 1 end
     return r
@@ -1069,7 +1077,14 @@ function F.new(opts)
 
   -- the globals ------------------------------------------------------------------------------------------------------------
   local mm = {}
-  mm.log = function(level, msg) S.logs[#S.logs + 1] = {level = level, message = msg} end
+  mm.log = function(level, msg)
+    -- Like lua_runtime.cpp:3481-3486: any level but debug|info|warning|error logs nothing and returns nil, message.
+    if level ~= "debug" and level ~= "info" and level ~= "warning" and level ~= "error" then
+      S.refused_logs = (S.refused_logs or 0) + 1
+      return nil, "log level must be debug, info, warning, or error"
+    end
+    S.logs[#S.logs + 1] = {level = level, message = msg}
+  end
   mm.on = function(name, fn)
     assert(type(name) == "string" and type(fn) == "function", "moonmod.on(event, callback)")
     S.callbacks[name] = S.callbacks[name] or {}
@@ -1087,9 +1102,19 @@ function F.new(opts)
   mm.api = {supports = function(path)
     if type(path) ~= "string" then error("moonmod.api.supports(path)") end
     if unsupported[path] then return false, "unsupported in this harness" end
-    if impl[path] or supported[path] or known_events[path] then return true end
+    -- Like DC_Web api.cpp:491, supports() searches only operations; events are listed by game.events.list().
+    if is_event(path) and not impl[path] then return false, path .. " is an event, not an operation" end
+    if impl[path] or supported[path] then return true end
     return false, "this engine does not bind " .. path
   end}
+  game.events = game.events or {}
+  game.events.list = function()
+    local list = {}
+    for name in pairs(known_events) do list[#list + 1] = {name = name} end
+    for name in pairs(supported) do if is_event(name) and not known_events[name] then list[#list + 1] = {name = name} end end
+    table.sort(list, function(a, b) return a.name < b.name end)
+    return {game = "chronicle", events = list}
+  end
   S.game, S.moonmod = game, mm
   fake.game, fake.moonmod = game, mm
 
@@ -1121,6 +1146,7 @@ function F.new(opts)
   local function entered(scene) fake:emit("game.scene.entered", {scene_id = scene, native_mode = scene, frame = S.frame}) end
   function fake:enter_dungeon(dungeon_id, floor, back)
     S.context, S.dungeon_id, S.floor, S.back_floor = "dungeon", dungeon_id or 0, floor or 0, back or false
+    S.area_id = S.dungeon_id                  -- cur_georama: the dungeon last entered (dun/gameloop.cpp:1356)
     S.monsters = {}; S.next_slot = 0
     entered("dungeon")
   end
@@ -1128,7 +1154,9 @@ function F.new(opts)
   function fake:to_title() S.context = "title"; entered("title") end
 
   -- save helpers: the game saving / loading a slot. The save events exist only when opts.supports lists them.
-  function fake:save()
+  -- fake:save(slot_id, generation): optionally to another slot (the config's last file becomes that slot).
+  function fake:save(slot_id, generation)
+    if slot_id ~= nil then S.slot = {slot_id = slot_id, slot_generation = generation or 1} end
     S.saves = (S.saves or 0) + 1
     if supported["game.save.written"] then
       self:emit("game.save.written", {slot_id = S.slot and S.slot.slot_id, slot_generation = S.slot and S.slot.slot_generation})
@@ -1138,6 +1166,20 @@ function F.new(opts)
     S.slot = slot_id and {slot_id = slot_id, slot_generation = generation or 1} or nil
     if S.context == "title" then S.context = "town" end
     if supported["game.save.loaded"] then self:emit("game.save.loaded", {slot_id = slot_id, slot_generation = generation}) end
+  end
+
+  -- new game from the title: the config keeps the last slot, and no load event is sent.
+  function fake:new_game() S.context = "town" end
+  -- sandbox / co-op visit sessions (title modes). game.session.started / ended are sent only when opts.supports lists
+  -- them (opt-in, like the save events); save.slot_id answers nil while a session runs.
+  function fake:start_session(kind)
+    S.session = kind or "sandbox"
+    if S.context == "title" then S.context = "dungeon" end
+    if supported["game.session.started"] then self:emit("game.session.started", {kind = S.session, owner = "test.mod", mode = "test", frame = S.frame}) end
+  end
+  function fake:end_session(reason)
+    local kind = S.session; S.session = nil
+    if supported["game.session.ended"] then self:emit("game.session.ended", {kind = kind, owner = "test.mod", mode = "test", reason = reason or "ended", frame = S.frame}) end
   end
 
   -- state inspectors and setters
@@ -1162,6 +1204,7 @@ function F.new(opts)
   function fake:weapons_of(c) return S.weapons[c] end
   function fake:set_context(ctx) S.context = ctx end
   function fake:set_hp(id, hp) S.chars[id].hp = hp end
+  function fake:set_char(id, fields) for k, v in pairs(fields) do S.chars[id][k] = v end end   -- test setup: defense, max_water, max_hp ...
 
   if opts.install ~= false then fake:install() end
   return fake

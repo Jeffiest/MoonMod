@@ -71,10 +71,10 @@ return function(T)
   do -- conditions: animation, walking, other buttons, no powder
     local g = game()
     g.fake:set_quick(1, 175, 1)
-    g.st.action_no = 26
+    g.st.motion = 26
     g.fake:hold(SQ); g:tick(3)
     eq(#g.fake:boxes(), 0, "throwing animation: nothing (action 26)")
-    g.st.action_no = 18; g:tick(2)
+    g.st.motion = 18; g:tick(2)
     eq(#g.fake:boxes(), 1, "action 18 counts as idle")
     g.fake:release(SQ); g:tick(2)
     local g2 = game()

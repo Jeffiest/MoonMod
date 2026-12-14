@@ -4,66 +4,61 @@
 -- Enhanced: Shop.cs:9-58 (UpdateShopPrices, run once when the mod starts, MainMenuThread.cs:26): fixed buy/sell for the
 --   Treasure Chest Key, two amulets and the back-floor keys, and each bait's SELL price = its live BUY price / 4
 --   (ushort integer division, Shop.cs:23-33). The bait rule reads the buy price the game holds, so it is computed from
---   the engine's own price, not from a number in this file.
--- Enhanced: TownCharacter.cs:118 (Memory.WriteByte(0x20291CEE, 1)): Hardening Powder costs 1 Gilda (buy price only).
+--   the engine's own price, not from a number in this file. Chronicle has no item-price read, but shops.set_price echoes
+--   the item's current buy_price and sell_price (CA:13114), and no retail shop lists Carrot, Minon or Battan (CS:49-66),
+--   so each bait is read by one echo call (sell_price 0) and then set to buy // 4 (review finding 4).
+-- Enhanced: TownCharacter.cs:116 (Memory.WriteByte(0x20291CEE, 1)): Hardening Powder SELLS for 1 Gilda (the sell field).
 -- Not here: Matador fishing cost 2000 (TownCharacter.cs:122, ushort at 0x20292A3E) has no engine op (report: needs a
 --   fishing-cost field, the fishing group E21); the item-flag edits of TownCharacter.cs:112-126 are the dungeon module's.
 --
--- Engine: shops.list (read every shop's goods with their buy price: the only way to read an item's price),
--- shops.set_price (item_id, buy_price?, sell_price?).
+-- Engine: shops.set_price (item_id, buy_price?, sell_price?; returns the item's buy_price and sell_price).
 
-E.feature("shops_prices", {"shops.list", "shops.set_price"}, function(E)
+E.feature("shops_prices", {"shops.set_price"}, function(E)
   local data = E.data.shops
   local applied = false
-
-  -- Buy prices the game currently shows, by item number, from every shop's goods.
-  local function live_buy_prices()
-    local list = E.call("shops.list")
-    if type(list) ~= "table" or type(list.shops) ~= "table" then return nil end
-    local prices = {}
-    for _, shop in ipairs(list.shops) do
-      for _, it in ipairs(shop.items or {}) do
-        if prices[it.item_no] == nil and it.buy_price ~= nil then prices[it.item_no] = it.buy_price end
-      end
-    end
-    return prices
-  end
+  local attempts = 0
+  local MAX_ATTEMPTS = 5       -- a failing pass (no save yet) is retried on later scenes, a few times, never forever
 
   local function set(item, buy, sell)
-    local ok, err = E.call("shops.set_price", {item_id = item, buy_price = buy, sell_price = sell})
-    if not ok then E.log("warn", ("shops_prices: item %d price not set: %s"):format(item, err and err.message or "?")) end
-    return ok ~= nil
+    local res, err = E.call("shops.set_price", {item_id = item, buy_price = buy, sell_price = sell})
+    if not res then E.log("warn", ("shops_prices: item %d price not set: %s"):format(item, err and err.message or "?")) end
+    return res
   end
 
-  -- Run once per start (Shop.cs runs once when the mod starts). Idempotent: every value is absolute, and the bait rule
-  -- always divides the buy price, which this feature never changes for baits.
+  -- The buy price the game holds for an item: set_price needs one field, so it is sent the sell price 0 and echoes
+  -- the buy price; the real sell price follows in the second call of the same pass.
+  local function read_buy(item)
+    local res = E.call("shops.set_price", {item_id = item, sell_price = 0})
+    if type(res) == "table" and type(res.buy_price) == "number" then return res.buy_price end
+    return nil
+  end
+
+  -- Run once per start (Shop.cs runs once when the mod starts). Every value is absolute, and the bait rule always
+  -- divides the buy price, which this feature never changes for baits.
   local function apply()
     if applied then return end
+    attempts = attempts + 1
     local all = true
     -- Shop.cs:11-21 and 37-58: explicit buy and sell prices.
-    for _, p in ipairs(data.price_overrides) do all = set(p.item, p.buy, p.sell) and all end
+    for _, p in ipairs(data.price_overrides) do all = (set(p.item, p.buy, p.sell) ~= nil) and all end
     -- Shop.cs:23-33: bait sell = buy / 4 (integer division), buy read live.
     local rule = data.bait_sell_rule
-    local buy = live_buy_prices()
-    if buy then
-      for _, bait in ipairs(rule.baits) do
-        local b = buy[bait.item]
-        if b then
-          all = set(bait.item, nil, b // rule.divisor) and all
-        else
-          -- "verify in game": a bait that no shop lists has no readable price (needs an item-price read op).
-          E.log("warn", "shops_prices: no shop lists " .. bait.name .. " (item " .. bait.item .. "); its sell price is not set")
-        end
+    for _, bait in ipairs(rule.baits) do
+      local b = read_buy(bait.item)
+      if b then
+        all = (set(bait.item, nil, b // rule.divisor) ~= nil) and all
+      else
+        all = false
+        E.log("warn", "shops_prices: could not read the buy price of " .. bait.name .. " (item " .. bait.item .. ")")
       end
-    else
-      all = false
     end
-    -- TownCharacter.cs:118: Hardening Powder 1 G (buy price).
-    all = set(data.hardening_powder.item, data.hardening_powder.price, nil) and all
-    applied = all
+    -- TownCharacter.cs:116 (Memory.WriteByte(0x20291CEE, 1)): the price table is 0x20291A3C + 4 * item, so 0x20291CEE is
+    -- item 172's SELL field (+2), not its buy price (cf. Shop.cs:12: item 181 -> 0x20291D10 buy, 0x20291D12 sell).
+    all = (set(data.hardening_powder.item, nil, data.hardening_powder.price) ~= nil) and all
+    applied = all or attempts >= MAX_ATTEMPTS
   end
 
   apply()
-  -- A price call can fail while no save is loaded; try again on each scene until one full pass worked.
+  -- A price call can fail while no save is loaded; try again on a scene entry until a full pass worked.
   E.on("game.scene.entered", function() apply() end)
 end)

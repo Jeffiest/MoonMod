@@ -8,6 +8,7 @@ E.feature("soft_reset", {"game.return_to_title", "input.state"}, function()
   local waiting = false
   E.every(E.ms(50), function()
     if waiting then return end
+    if not E.pad.down("Start") then return end                  -- one read first
     if E.pad.mask() == ALL then
       waiting = true
       E.after(E.ms(2000), function()

@@ -37,7 +37,7 @@ return function(T)
 
   do -- the four quests, their popups
     local want = {macho = "You completed Macho's quest!", gob = "You completed Gob's quest!", jake = "You completed Jake's quest!",
-                  bonka = "You completed Chief Bonka´s quest!"}
+                  bonka = "You completed Chief Bonka's quest!"}
     for npc, text in pairs(want) do
       local g = game(1, 2, function(g) g.E.set_flag("mq_" .. npc .. "_progress", 1); g.E.set_flag("mq_" .. npc .. "_enemy", 8); g.E.set_flag("mq_" .. npc .. "_left", 1) end)
       local m = g.fake:spawn_monster({native_model_id = 8})
@@ -113,7 +113,7 @@ return function(T)
     local g4 = samba_game()
     g4.fake:spawn_monster({native_model_id = 1})
     build(g4, 4, 6); g4:tick(8)
-    g4.st.action_no = 26; g4:tick(8)
+    g4.st.motion = 26; g4:tick(8)
     g4:tick(40)
     check(has_box(g4, "Samba's quest has been cancelled.\nRe-enter in order to activate it."), "throw cancels")
     local c = 0; for _, t in ipairs(box_texts(g4)) do if t:find("cancelled", 1, true) then c = c + 1 end end
@@ -167,7 +167,7 @@ return function(T)
     local g3 = mayor_game()
     g3.fake:spawn_monster({native_model_id = 311})
     build(g3, 6, 10); g3:tick(8)
-    g3.st.action_no = 27; g3:tick(8); g3:tick(40)
+    g3.st.motion = 27; g3:tick(8); g3:tick(40)
     check(has_box(g3, "Mayor's quest has been cancelled.\nRe-enter in order to re-attempt it."), "throw cancels")
     eq(g3.E.flag("mayor_sub"), 1, "still on offer")
     local g4 = game(5, 10, function(g) g.E.set_flag("mayor_sub", 1); g.E.set_flag("mayor_floor", 11); g.E.set_flag("mayor_ally", 2) end)

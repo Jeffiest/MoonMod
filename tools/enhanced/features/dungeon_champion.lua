@@ -1,13 +1,13 @@
 -- RS-21 Champion (mini boss). Enhanced: MiniBoss.cs (all), Dungeon.cs:277-640 (CheckSpawns, DoMinibossSpawn, MiniBossMessage),
 -- Dungeon.cs:1243-1257 (CheckMiniBossStamina). Numbers in E.data.champion.
--- Ops: entities.query, entities.set_stats (hp, max_hp, reward_exp, reward_money, drop_item; E11: item_resist, gold_drop_chance,
+-- Ops: entities.query{all=true} (all 15 slots), entities.set_stats (hp, max_hp, reward_exp, reward_money, drop_item; E11: item_resist, gold_drop_chance,
 -- anger_frames, sent in a second call so an engine without E11 still gets the stat changes), entities.scale_set, world.get.
 -- State: E.champion = {rolled, entity, slot, id}.
 --
--- Upstream defect fixed (D4): see KEY_REROLL_BUG below.
--- random one of the 15 slots, possibly the champion itself (then the champion's own item overwrites it, the key is lost),
--- an empty slot or a flying enemy. Set KEY_REROLL_BUG = false to move the key to a live non-flying enemy that is not the champion.
-local KEY_REROLL_BUG = false -- D4: upstream slip loses the gate key (soft lock); fixed
+-- Upstream defect fixed (D4): when the champion holds a gate key, upstream moves the key to a random one of the 15 slots, possibly the
+-- champion itself (the champion's own drop then overwrites it and the key is lost), an empty slot or a flying enemy. Here the key goes to
+-- a live, non-flying enemy that is not the champion and does not already hold a key (Wise Owl has three holders), and the champion is
+-- skipped if that move fails or no such enemy exists. Enemies are read with the all-slot query (dormant monsters included).
 local C = E.data.champion
 E.champion = E.champion or {rolled = false}
 E.enemy_scales = E.enemy_scales or {}      -- handle -> size set by a mod (Tall Hammer never shrinks the champion's 1.5)
@@ -50,20 +50,14 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
   local pending = nil          -- {dungeon, floor, tries, entity, id, ...}
   local warned_e11 = false
 
-  -- The 15 enemy slots as Enhanced sees them: slot -> monster record, ids by slot.
+  -- The 15 enemy slots as Enhanced sees them: slot -> monster record (dormant ones included), and the count of normal enemies.
   local function slots()
-    local q = E.call("entities.query", {type = "monster"})
-    local by = {}
+    local list, by = E.monsters_all()
     local n_normal = 0
-    if q then
-      for _, m in ipairs(q.entities or {}) do
-        if m.slot and m.slot < 15 then
-          by[m.slot] = m
-          if in_set(C.normal_enemy_ids, m.native_model_id) then n_normal = n_normal + 1 end
-        end
-      end
+    for _, m in ipairs(list or {}) do
+      if in_set(C.normal_enemy_ids, m.native_model_id) then n_normal = n_normal + 1 end
     end
-    return by, n_normal, q ~= nil
+    return by or {}, n_normal, list ~= nil
   end
 
   local function apply(m, dungeon, floor, item)
@@ -99,17 +93,13 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
     local key = m.definition and m.definition.drop_item
     if key and is_key(dungeon, key) then                                               -- MiniBoss.cs:70-90
       local target
-      if KEY_REROLL_BUG then
-        target = E.rng.next(15)
-      else
-        for _ = 1, 1000 do
-          local t = E.rng.next(15)
-          local mt = by[t]
-          if t ~= n and mt and not in_set(C.flying_enemy_ids, mt.native_model_id) then target = t; break end
-        end
+      for _ = 1, 1000 do
+        local t = E.rng.next(15)
+        local mt = by[t]
+        if t ~= n and mt and E.monster_alive(mt) and mt.native_model_id and not in_set(C.flying_enemy_ids, mt.native_model_id)
+           and not (mt.definition and is_key(dungeon, mt.definition.drop_item)) then target = mt; break end
       end
-      local tm = target and by[target]
-      if tm and tm ~= m then E.call("entities.set_stats", {entity = tm.entity_id, drop_item = key}) end
+      if not target or not E.call("entities.set_stats", {entity = target.entity_id, drop_item = key}) then return nil end   -- key not moved: no champion
     end
     local item = roll_item(dungeon, floor)
     if not apply(m, dungeon, floor, item) then return nil, true end
@@ -147,10 +137,11 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
   end
 
   E.on_floor(function(f, reason)
-    if reason == "back_floor" then
+    if reason == "back_floor" then                             -- the party really went down (world.get().back_floor)
       E.champion.rolled = false                                -- CheckMiniBossStamina: back floor clears the roll (Dungeon.cs:1253)
     elseif reason == "new_floor" then
       E.champion.rolled, E.champion.entity = false, nil
+      for k in pairs(E.enemy_scales) do E.enemy_scales[k] = nil end
       if pending then E.cancel(pending.timer) end
       pending = nil
       if not f.event_floor then
@@ -158,6 +149,7 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
         pending.timer = E.every(E.ms(100), attempt)
       end
     elseif reason == "left" then
+      for k in pairs(E.enemy_scales) do E.enemy_scales[k] = nil end
       if pending then E.cancel(pending.timer) end
       pending = nil
     end

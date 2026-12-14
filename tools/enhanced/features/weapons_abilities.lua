@@ -42,12 +42,12 @@ end
 E.feature("weapons_bone_rapier", {"dungeons.bone_door_rule_set"}, function(E)
   local on, shown = false, false
   E.every(E.ms(250), function()
+    -- Only inside the walking gate (Dungeon.cs:96-132): a pause or menu must not flip the rule to default and back.
+    if not W.walking() then return end
     local want = W.equipped("toan", 290)
-    if W.walking() or on then
-      if want ~= on then
-        on = want
-        E.call("dungeons.bone_door_rule_set", {open_with = want and "square" or "default"})
-      end
+    if want ~= on then
+      on = want
+      E.call("dungeons.bone_door_rule_set", {open_with = want and "square" or "default"})
     end
   end)
   local function reset() shown = false end
@@ -81,6 +81,7 @@ E.feature("weapons_seventh_heaven", {"items.attachments_bag", "items.attachment_
     for k in pairs(now) do if seen[k] == nil then ids[#ids + 1] = k end end
     table.sort(ids)
     seen = now
+    local gave = false
     for _, k in ipairs(ids) do
       local a = now[k]
       local id = aid(a)
@@ -91,12 +92,14 @@ E.feature("weapons_seventh_heaven", {"items.attachments_bag", "items.attachment_
           if ok then
             local p = E.data.popups.seventh_heaven_gift
             E.popup(p.text, p.ms)
-            seen = snapshot()
+            gave = true
           end
         end
-        if gem then return end   -- CE:171 "return" after a gem
+        -- CE:171 restarts the watcher after a gem; here every new attachment of this window is handled in order
+        -- (two in one 250 ms window both get their roll).
       end
     end
+    if gave then seen = snapshot() end   -- the gifts themselves are not new attachments
   end)
 end)
 
@@ -166,6 +169,10 @@ end)
 -- one, tracked here (champions: other modules record their scale in E.enemy_scales so they never shrink).
 E.enemy_scales = E.enemy_scales or {}
 E.feature("weapons_tall_hammer", {"game.enemy_hit", "entities.scale_set"}, function(E)
+  -- Enemy handles are per floor: forget the recorded sizes of the previous one (champion scales are re-recorded by
+  -- their module when it spawns them).
+  local function clear() for k in pairs(E.enemy_scales) do E.enemy_scales[k] = nil end end
+  E.on("game.dungeon.generated", clear)
   E.on("game.enemy_hit", function(ev)
     if not mine(ev, 324, "goro") or not ev.entity then return end
     local size = E.enemy_scales[ev.entity] or 1.0
@@ -188,6 +195,8 @@ function W.inferno_attack(base, att, hp, maxhp, thirst, maxthirst)
   return t + hb + tb, t
 end
 E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
+  local sent
+  E.on("game.scene.entered", function() sent = nil end)   -- a new floor may have dropped the formula: re-register
   E.every(E.ms(250), function()
     if not W.equipped("goro", 329) then return end
     local p = E.call("player.get")
@@ -195,37 +204,56 @@ E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
     local th = E.call("player.thirst_get")
     if not (p and c and th and p.weapon) then return end
     local att = 0
-    local a = E.call("weapons.attachments_get", {id = 329, character = "goro"})
+    local a = E.call("weapons.attachments_get", {id = 329, character = "goro", slot = p.weapon.slot})
     for i, s in ipairs(a and a.attachments or {}) do if i <= 4 and s.attack then att = att + s.attack end end
+    if not (c.max_hp and c.max_hp > 0 and th.max_water and th.max_water > 0) then return end   -- 0 would give NaN -> x100
     local new, _ = W.inferno_attack(p.weapon.attack, att, c.hp, c.max_hp, th.water, th.max_water)
     local real = p.weapon.attack + att
-    E.call("combat.register_formula", {id = "inferno", operation = "multiply", weapon_id = 329, character_id = 2,
-      value = math.min(100, new / math.max(1, real))})
+    local value = math.min(100, new / math.max(1, real))
+    -- Registered once; re-registered (same id replaces) only when the factor changes, not every 250 ms.
+    if sent == nil or math.abs(value - sent) > 1e-6 then
+      if E.call("combat.register_formula", {id = "inferno", operation = "multiply", weapon_id = 329, character_id = 2,
+        value = value}) then sent = value end
+    end
   end)
 end)
 
 -- RS-50 Mobius Ring (CE:571-695): damage starts at attack+magic, += damage/2 per charge flash (cap 65535), message,
 -- written to the live orbs after release. Needs E9.
+-- The damage is bounded to the charge it belongs to: with release info from E9 (ev.released, optionally ev.orb_ids) the
+-- window starts at the release and lasts 10 s; any new charge start (level restarts) or the next normal attack
+-- (ev.released with no flash, or a player.charge level 0) ends it. Without release info (E9 sends flashes only) the
+-- window starts at the last flash, lasts 10 s, and ends at the next charge start. Deviation: an uncharged orb attack
+-- fired inside that window still gets the charged damage until E9 reports the release; and (CE:597-628) a release while
+-- waiting for the next flash gets one extra x1.5 upstream, timing dependent, not reproduced.
 E.feature("weapons_mobius", {"game.player.charge", "combat.orb_damage_set"}, function(E)
-  local damage, last_level, pending_until
+  local damage, last_level, pending_until, released
+  local function stop() damage, pending_until, released, last_level = nil, nil, nil, nil end
   E.on("game.player.charge", function(ev)
     if ev.character ~= "ruby" or not W.equipped("ruby", 341) then return end
+    if ev.released then
+      -- E9 release info: the flashes are over, the orbs exist now.
+      if damage then released = true; pending_until = E.frame + E.ms(10000) end
+      return
+    end
+    if ev.flash == false or (ev.level == 0 and not ev.flash) then stop(); return end   -- the next attack
     if damage == nil or (ev.level and last_level and ev.level <= last_level) then
-      local p = E.call("player.get")
+      local p = W.player()
       local d = W.defn(341)
       local mag = 0
       for _, i in ipairs(d and d.instances or {}) do if i.character == "ruby" and i.equipped then mag = i.stats.magic end end
       damage = (p and p.weapon and p.weapon.attack or 0) + mag
+      released = nil
     end
     last_level = ev.level
     if damage >= 65535 then damage = 65535 else damage = damage + damage // 2 end
     local msg = damage > 9000 and "Total damage is over 9000" or ("Total damage " .. damage)
     E.popup(msg, 2000)   -- sleep 1500 + 500 (CE:639)
-    pending_until = E.frame + E.ms(10000)
+    if not released then pending_until = E.frame + E.ms(10000) end
   end)
   E.every(3, function()
     if damage and pending_until then
-      if E.frame > pending_until then damage, pending_until = nil, nil
+      if E.frame > pending_until then stop()
       else E.call("combat.orb_damage_set", {damage = damage}) end
     end
   end)
@@ -260,22 +288,27 @@ E.feature("weapons_secret_armlet", {"dungeons.circles_get", "dungeons.circles_se
   end)
 end)
 
--- RS-52 Hercules' Wrath (CE:758-783): when Ungaga is hurt, 30% Stamina (1800 frames, the engine's native duration).
-E.feature("weapons_hercules", {"game.player.hit", "player.status_add"}, function(E)
-  E.on("game.player.hit", function(ev)
-    if ev.character == "ungaga" and (ev.damage or 0) > 0 and W.equipped("ungaga", 356) and rng(100) < 30 then
-      E.call("player.status_add", {status = "stamina"})
-    end
+-- RS-52 Hercules' Wrath (CE:758-783): any HP drop of Ungaga seen over 100 ms (poison and other non-hit damage too)
+-- gives a 30% chance of Stamina (1800 frames, the engine's native duration).
+E.feature("weapons_hercules", {"characters.get", "player.status_add"}, function(E)
+  local last
+  E.every(E.ms(100), function()
+    if not W.equipped("ungaga", 356) then last = nil; return end
+    local c = E.call("characters.get", "ungaga")
+    local hp = c and c.hp
+    if not hp then return end
+    if last and hp < last and rng(100) < 30 then E.call("player.status_add", {status = "stamina"}) end
+    last = hp
   end)
 end)
 
--- RS-53 Babel's Spear (CE:785-822): 6% per hit, stop 300 frames on every rendered enemy.
+-- RS-53 Babel's Spear (CE:785-822): 6% per hit, stop 300 frames on every enemy with renderStatus == 2 (state == 2, on the floor).
 E.feature("weapons_babel", {"game.enemy_hit", "combat.status_add", "entities.query"}, function(E)
   E.on("game.enemy_hit", function(ev)
     if not mine(ev, 357, "ungaga") then return end
     if rng(100) < 6 then
       for _, m in ipairs(monsters()) do
-        if m.revealed then E.call("combat.status_add", {entity = m.entity_id, status = "stop", duration_frames = 300}) end
+        if m.state == nil or m.state == 2 then E.call("combat.status_add", {entity = m.entity_id, status = "stop", duration_frames = 300}) end
       end
     end
   end)

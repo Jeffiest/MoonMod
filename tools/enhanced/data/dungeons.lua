@@ -42,7 +42,7 @@ E.data.dungeons = {
   -- SideQuestManager.cs:8-31 monster-quest enemy names and enemy ids, plus fish tables (fish id key at SideQuestManager.cs:19).
   DBCEnemies = { "Master Jackets", "Dashers", "Mimics", "Dragons" },  -- SideQuestManager.cs:8
   WOFEnemies = { "Fliflis", "Earth Diggers", "Mimics", "Werewolves" },  -- SideQuestManager.cs:9
-  ShipwreckEnemies = { "Gunnys", "Gyons", "Mimics", "Pirate´s Chariots" },  -- SideQuestManager.cs:10
+  ShipwreckEnemies = { "Gunnys", "Gyons", "Mimics", "Pirate's Chariots" },  -- SideQuestManager.cs:10
   SMEnemies = { "Golems", "Dunes", "Mimics", "Blue Dragons" },  -- SideQuestManager.cs:11
   MoonSeaEnemies = { "Moon Diggers", "Space Gyons", "Mimics", "Crescent Barons" },  -- SideQuestManager.cs:12
   GOFEnemies = { "Rash Dashers", "Jokers", "Mimics", "Alexanders" },  -- SideQuestManager.cs:13

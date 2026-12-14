@@ -5,7 +5,7 @@
 -- The catch event (E21) carries the fish size as the game's raw float, so the window test keeps the C# floor(size * 10)
 -- (TownCharacter.cs:1481).
 E.feature("TQ-19", {"characters.talk_override", "characters.talk_option_add", "game.npc.option", "game.fish.caught",
-                    "fishing.points_add", "fishing.weights_set", "fishing.visible_set"}, function(E)
+                    "fishing.points_add", "fishing.visible_set"}, function(E)
   local Q = E.quests
   local D = E.data.dungeons
   -- town = the town whose pond the C# reads (0x202A2518), fa = the fishing area the catch event reports.
@@ -178,10 +178,11 @@ E.feature("TQ-19", {"characters.talk_override", "characters.talk_option_add", "g
     if Q.get("sam_special") == 1 then E.call("fishing.visible_set", {area = 19, visible = true}) end
   end
   apply_visible()
-  E.on("game.save.loaded", apply_visible)
+  Q.on_state_loaded(apply_visible)
 
-  -- Mardan Eins / Twei / Arise Mardan equipped by Toan: fish weights x2 / x3 / x5 except Mardan (5) and Baron (17).
-  -- Enhanced: TownCharacter.cs:1848 CheckMardanSword, applied when fishing starts; here whenever the weapon changes.
+  -- Mardan Eins / Twei / Arise Mardan equipped by Toan: fishing points of the fish x2 / x3 / x5 except Mardan (5) and Baron (17).
+  -- Enhanced: TownCharacter.cs:1411-1440 (two ints per fish record, FPavg), applied when fishing starts (CheckMardanSword,
+  -- :1848-1875); here whenever the weapon changes. Optional: without fishing.points_multiplier_set only this part is off.
   local MARDAN = {[278] = 2, [279] = 3, [280] = 5}
   local current = 1
   function Q.mardan_multiplier()
@@ -194,11 +195,17 @@ E.feature("TQ-19", {"characters.talk_override", "characters.talk_option_add", "g
     return 1
   end
   local function check_mardan()
+    if not E.has("fishing.points_multiplier_set") then
+      Q.log_once("points_multiplier", "TQ-19: fishing.points_multiplier_set is missing, the Mardan sword fishing bonus is off")
+      return
+    end
     local m = Q.mardan_multiplier()
     if m ~= current then
-      if E.call("fishing.weights_set", {multiplier = m, except = {5, 17}}) then current = m end
+      if E.call("fishing.points_multiplier_set", {multiplier = m, except = {5, 17}}) then current = m end
     end
   end
+  -- the engine may reset the multiplier on load: send it again
+  Q.on_state_loaded(function() current = 1; check_mardan() end)
   E.on("game.scene.entered", check_mardan)
   E.every(180, check_mardan)
 end)

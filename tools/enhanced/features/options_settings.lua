@@ -4,9 +4,11 @@
 --   no_battle_music  RS-08  Enhanced: PNACH 305-308 (battle BGM switch off)             audio.se_mute_set group "battle_bgm" (E2)
 --   no_attack_voices RS-09  Enhanced: ModWindow.cs:30-31, 359-374 (14 SE ids)           audio.se_mute_set ids (E2)
 --   mute_music       RS-10  Enhanced: ModWindow.cs:348-357, 539-557 (also forces no_battle_music)  audio.bgm_stop
--- Contract used for E2: se_mute_set{ids = {...}, groups = {...}} replaces this mod's whole mute set; se_mute_clear{} removes it.
--- Groups: "low_weapon_hp_beep", "battle_bgm". "Mute all music" calls audio.bgm_stop now and after every area change
--- ("only updates after changing area", as in Enhanced).
+-- Contract used for E2 (ENGINE_OPS.md E2): se_mute_set{ids = {...}, groups = {...}} replaces this mod's whole mute set (either key
+-- optional); se_mute_clear{} removes it. Groups: "low_weapon_hp_beep", "battle_bgm".
+-- "Mute all music" only takes effect from the next area, as in Enhanced ("only updates after changing area": it zeroes the format string
+-- the next area's music is loaded with, it never stops the current track): audio.bgm_stop runs on each scene / location change, not
+-- when the option is switched.
 local VOICES = {68, 69, 70, 71, 83, 84, 98, 99, 113, 115, 128, 129, 130, 156}     -- ModWindow.cs:30-31 original values
 E.attack_voice_ids = VOICES
 
@@ -32,7 +34,6 @@ E.feature("options", function()
         E.call("audio.se_mute_set", a)
       end
     end
-    if opt("mute_music") and E.has("audio.bgm_stop") then E.call("audio.bgm_stop") end
   end
 
   apply()

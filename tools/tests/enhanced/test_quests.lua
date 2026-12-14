@@ -1,5 +1,7 @@
 -- Tests for tools/enhanced/features/quests_*.lua: TQ-04 ally dialogue, TQ-06/23 sidequest option and replies, TQ-13..TQ-22.
--- The engine additions (E20-E23) are not in the fake, so each test defines them with fake:define_op and records the calls.
+-- The engine additions (E20-E23 and the later ones) are not in the fake, so the world defines them with fake:define_op in the
+-- shapes the engine returns: items.owned gives only {items} (with first_slot), the bag's attachments come from
+-- items.attachments_bag, items.storage gives {items, attachments} (+ weapons), characters.get has defense and max_water.
 return function(T)
   local check, eq = T.check, T.eq
 
@@ -8,34 +10,40 @@ return function(T)
   for _, n in ipairs({178, 191, 233, 234, 241, 248, 180, 182, 136, 137, 138, 139, 140, 141, 167, 175, 150, 159, 171}) do ITEMS[n] = "Item " .. n end
 
   -- A world with the E20-E23 ops, scripted randomness and recorders.
+  -- o.without = {"op.path", ...}: engine ops left undefined (an older engine). o.bag_attachments = attachment ids carried.
   local function world(o)
     o = o or {}
     local g = T.new_game({no_load = true, supports = SUPPORTS, items = ITEMS, party_size = o.party_size})
     local f = g.fake
-    g.over, g.options, g.points, g.weights, g.visible, g.caps = {}, {}, {}, {}, {}, {}
-    g.storage = {items = {}, weapons = {}}
+    local without = {}
+    for _, p in ipairs(o.without or {}) do without[p] = true end
+    local function define(path, fn) if not without[path] then f:define_op(path, fn) end end
+    g.over, g.options, g.points, g.mult, g.visible, g.caps, g.zones = {}, {}, {}, {}, {}, {}, {}
+    g.storage = {items = {}, attachments = {}, weapons = {}}
+    g.bag_attachments = o.bag_attachments or {}
     g.floors = o.floors or {[0] = 3, 1, 1, 1, 1, 1, -1}
-    g.stats = {}
-    f:define_op("characters.talk_override", function(a) g.over[#g.over + 1] = a; return {applied = true} end)
-    f:define_op("characters.talk_option_add", function(a) g.options[#g.options + 1] = a; return {added = true} end)
-    f:define_op("fishing.points_add", function(a) g.points[#g.points + 1] = a.amount; return {added = a.amount} end)
-    f:define_op("fishing.weights_set", function(a) g.weights[#g.weights + 1] = a; return {set = true} end)
-    f:define_op("fishing.visible_set", function(a) g.visible[#g.visible + 1] = a; return {set = true} end)
-    f:define_op("player.caps_set", function(a) g.caps[#g.caps + 1] = a; return {set = true} end)
-    f:define_op("items.storage", function() return g.storage end)
+    define("characters.talk_override", function(a) g.over[#g.over + 1] = a; return {applied = true} end)
+    define("characters.talk_option_add", function(a) g.options[#g.options + 1] = a; return {added = true} end)
+    define("fishing.points_add", function(a) g.points[#g.points + 1] = a.amount; return {added = a.amount} end)
+    define("fishing.points_multiplier_set", function(a) g.mult[#g.mult + 1] = a; return {set = true} end)
+    define("fishing.visible_set", function(a) g.visible[#g.visible + 1] = a; return {set = true} end)
+    define("player.caps_set", function(a) g.caps[#g.caps + 1] = a; return {set = true} end)
+    define("dungeons.limit_zone_set", function(a) g.zones[#g.zones + 1] = a; return {set = true} end)
+    define("items.attachments_bag", function()
+      local out = {}
+      for i, id in ipairs(g.bag_attachments) do out[i] = {slot = i, id = "chronicle:item:" .. id, item_no = id} end
+      return {attachments = out}
+    end)
+    define("items.storage", function() return g.storage end)
     f:define_op("dungeons.list", function()
       local out = {}
       for id = 0, 6 do out[#out + 1] = {native_id = id, deepest_floor_reached = g.floors[id]} end
       return out
     end)
-    local base_get = g.game.characters.get
-    f:define_op("characters.get", function(a)
-      local c = base_get(a)
-      local id = type(a) == "table" and a.id or a
-      local s = g.stats[id]
-      if c and s then c.defense, c.max_water, c.max_hp = s.def, s.water, s.hp or c.max_hp end
-      return c
-    end)
+    function g.setstat(_, id, k, v) f:set_char(id, {[k] = v}) end
+    function g.setstats(_, def, water, hp)
+      for _, id in ipairs({"toan", "xiao", "goro", "ruby", "ungaga", "osmond"}) do f:set_char(id, {defense = def, max_water = water, max_hp = hp}) end
+    end
     g.mod.on_load()
     g.E = g.mod.E
     -- scripted E.rng.next: g.script(values) queues answers; calls are logged in g.rolls as {a, b}
@@ -146,12 +154,15 @@ return function(T)
     eq(g:last(), want, "pickle: empty collection report")
     -- everything in storage, partly in the bag
     for _, id in ipairs(P.items) do g.storage.items[#g.storage.items + 1] = id end
-    for _, id in ipairs(P.attachments) do g.storage.items[#g.storage.items + 1] = {item_no = id} end
+    -- real shapes: 40 bag attachment records come from items.attachments_bag, 30 storage records from items.storage.attachments
+    for i, id in ipairs(P.attachments) do
+      if i <= 16 then g.bag_attachments[#g.bag_attachments + 1] = id else g.storage.attachments[#g.storage.attachments + 1] = {item_no = id} end
+    end
     for _, id in ipairs(P.secrets) do g.storage.items[#g.storage.items + 1] = id end
     for i = 1, 8 do g.storage.weapons[#g.storage.weapons + 1] = P.ultimates[i] end
     g:talk(14, 9, nil)
     want = g.E.quests.fmt(T13.collected_template, {obtained = 89, total = 89, ult = 8, ult_total = 15, secret = 8, secret_total = 8, extra = T13.incomplete})
-    eq(g:last(), want, "pickle: counts storage items, attachments and weapons")
+    eq(g:last(), want, "pickle: counts storage items, bag and storage attachments, and weapons")
     -- the other seven ultimates are carried (weapon instances)
     local owners = {"toan", "xiao", "goro", "ruby", "ungaga", "osmond"}
     for i = 9, 15 do
@@ -172,13 +183,31 @@ return function(T)
     local P = g.E.quests.PICKLE
     g:talk(14, 9, nil)
     for _, id in ipairs(P.items) do g.storage.items[#g.storage.items + 1] = id end
-    for _, id in ipairs(P.attachments) do g.storage.items[#g.storage.items + 1] = id end
+    for _, id in ipairs(P.attachments) do g.storage.attachments[#g.storage.attachments + 1] = id end
     for _, id in ipairs(P.secrets) do g.storage.items[#g.storage.items + 1] = id end
     for _, id in ipairs(P.ultimates) do g.storage.weapons[#g.storage.weapons + 1] = id end
     g.E.set_flag("cheats_used", 1)
     g:talk(14, 9, "xiao")
     check(g:last():find("I hope you didn't\nuse any cheats!... right?", 1, true) ~= nil, "pickle: cheats_used adds the suffix (also with an ally walking)")
     eq(g.fake:count(248), 1, "pickle: key given")
+  end
+
+  do -- B1: bag attachments count; without items.attachments_bag only they are missing and it is logged once
+    local g = world({bag_attachments = {81, 82, 83}})
+    local T13 = g.E.data.quest_text.pickle
+    g:talk(14, 9, nil)
+    g:talk(14, 9, nil)
+    eq(g:last(), g.E.quests.fmt(T13.collected_template, {obtained = 3, total = 89, ult = 0, ult_total = 15, secret = 0, secret_total = 8, extra = T13.incomplete}),
+       "pickle: three attachments carried in the bag are counted")
+    g.storage.attachments[1] = {item_no = 81}
+    g:talk(14, 9, nil)
+    check(g:last():find("3", 1, true) ~= nil, "pickle: an attachment in both bag and storage is counted once")
+    local g2 = world({bag_attachments = {81, 82, 83}, without = {"items.attachments_bag"}})
+    g2.storage.items[1] = 133
+    g2:talk(14, 9, nil); g2:talk(14, 9, nil)
+    check(g2:last():find(g2.E.quests.fmt(g2.E.data.quest_text.pickle.collected_template, {obtained = 1, total = 89, ult = 0, ult_total = 15, secret = 0, secret_total = 8, extra = ""}):sub(1, 30), 1, true) ~= nil, "pickle: still counts the rest without items.attachments_bag")
+    g2:talk(14, 9, nil)
+    eq(#g2.fake:logs_matching("items.attachments_bag is missing"), 1, "pickle: missing attachments_bag is logged once")
   end
 
   -- TQ-14 Mint ----------------------------------------------------------------------------------------------------------
@@ -205,6 +234,17 @@ return function(T)
     g:talk(14, 5, nil)
     eq(g:last(), M.lost_reward_reclaim, "mint: re-claim line")
     eq(g.fake:count(191), 1, "mint: book given again")
+    -- B6: a full bag still gets Mint's reward text (not the stock line), and the book is claimable later
+    local g3 = world()
+    g3:talk(14, 5, nil)
+    for id = 0, 17 do if id ~= 8 then g3:emit("game.fish.caught", {fish_id = id, size = 5, area = 0}) end end
+    for _ = 1, 400 do g3.fake:give_bag(133) end
+    local n3 = #g3.over
+    g3:talk(14, 5, nil)
+    eq(#g3.over, n3 + 1, "mint: a full bag still overrides the dialogue")
+    eq(g3:last(), M.complete_reward, "mint: full bag shows the reward text")
+    eq(g3.fake:count(191), 0, "mint: no book given while the bag is full")
+    eq(g3:flag("mint_reward"), 0, "mint: reward flag stays unset when the bag was full")
     -- the 5th missing is a page break after four names
     local g2 = world()
     g2:talk(14, 5, nil)
@@ -279,6 +319,76 @@ return function(T)
     eq(g.fake:count(233), 1, "samba: Map 233 given"); eq(g:flag("samba_progress"), 2, "samba: rewarded")
     g.option(g, 23, 1)
     eq(g:last(), S.already_rewarded, "samba: already rewarded")
+  end
+
+  do -- V1: Ledan's check is exact through first_slot
+    local function ledan(bag, mutate)
+      local g = world()
+      if mutate then mutate(g) end
+      g.option(g, 23, 0)
+      for _, id in ipairs(bag) do g.fake:give_bag(id) end
+      g.option(g, 23, 0)
+      return g
+    end
+    local L = world().E.data.quest_text.ledan
+    eq(ledan({167, 175, 150, 159}):last(), L.solved, "ledan: slots 0-3 in order solve it")
+    eq(ledan({167, 175, 150, 159, 178}):last(), L.solved, "ledan: more items after the four are fine")
+    eq(ledan({167, 167, 175, 150, 159}):last(), L.puzzle_hint, "ledan: a duplicate in slot 1 is rejected (the C# checks literal slots)")
+    eq(ledan({178, 167, 175, 150, 159}):last(), L.puzzle_hint, "ledan: the four shifted by another item are rejected")
+    eq(ledan({167, 175, 150, 159}, function(g)
+      g.fake:define_op("items.owned", function()
+        return {items = {{item_no = 167, first_slot = 0}, {item_no = 175, first_slot = 2}, {item_no = 150, first_slot = 3}, {item_no = 159, first_slot = 4}}}
+      end)
+    end):last(), L.puzzle_hint, "ledan: an empty slot between them is rejected")
+    -- engine without first_slot: the old approximation, with one log line
+    local g = world()
+    g.fake:define_op("items.owned", function() return {items = {{item_no = 167}, {item_no = 175}, {item_no = 150}, {item_no = 159}}} end)
+    g.option(g, 23, 0); g.option(g, 23, 0)
+    eq(g:last(), L.solved, "ledan: without first_slot the order approximation still solves it")
+    eq(#g.fake:logs_matching("no first_slot"), 1, "ledan: missing first_slot is logged once")
+  end
+  do -- B4: TQ-17 sets the Moon Sea floor 7 restriction zone and re-applies it on load
+    local g = world()
+    g.option(g, 23, 1)
+    T.deep_eq(g.zones, {{dungeon = 4, floor = 6, zone = 255}}, "samba: limit zone 255 set on the first talk")
+    g.option(g, 23, 1)
+    eq(#g.zones, 1, "samba: not set again on later talks")
+    g.fake:install(); g.fake:emit("game.save.loaded", {})
+    eq(#g.zones, 2, "samba: re-applied on load while samba_progress >= 1")
+    local g2 = world()
+    g2.fake:install(); g2.fake:emit("game.save.loaded", {})
+    eq(#g2.zones, 0, "samba: not applied on load before the quest started")
+    local g3 = world({without = {"dungeons.limit_zone_set"}})
+    g3.option(g3, 23, 1)
+    eq(g3:last(), g3.E.data.quest_text.samba_storage.challenge_first, "samba: the quest still runs without the limit-zone op")
+    eq(g3:flag("samba_progress"), 1, "samba: progress advances without the limit-zone op")
+    g3.option(g3, 23, 1)
+    eq(#g3.fake:logs_matching("limit_zone_set is missing"), 1, "samba: missing op logged once")
+  end
+  do -- party gate counts only the six retail characters
+    local g = world({party_size = 5})
+    local base = g.game.characters.list
+    g.fake:define_op("characters.list", function()
+      local out = base()
+      out[#out + 1] = {id = "modded:hero", kind = "registered", in_party = true}
+      return out
+    end)
+    g.option(g, 23, 0)
+    eq(g:last(), g.E.data.quest_text.ledan.boss_not_found, "ledan: a registered extra character does not make six")
+  end
+  do -- V4: the option is added per menu through the menu selector
+    local g = world()
+    local menus = {}
+    for _, o in ipairs(g.options) do menus[o.area .. ":" .. tostring(o.menu)] = true end
+    for _, k in ipairs({"0:outside", "0:interior", "3:outside", "23:yd_shop", "23:yd_storage"}) do check(menus[k], "option menu " .. k) end
+    local g2 = T.new_game({no_load = true, supports = SUPPORTS, items = ITEMS})
+    local calls = {}
+    g2.fake:define_op("characters.talk_override", function() return {} end)
+    g2.fake:define_op("characters.talk_option_add", function(a) calls[#calls + 1] = a; if a.menu then return nil, {code = "invalid"} end; return {added = true} end)
+    g2.mod.on_load()
+    local plain = {}
+    for _, c in ipairs(calls) do if not c.menu then plain[c.area] = true end end
+    check(plain[0] and plain[23], "option: an engine without the menu selector gets the plain per-area option")
   end
 
   -- TQ-18 monster quests ------------------------------------------------------------------------------------------------
@@ -412,10 +522,10 @@ return function(T)
     g.fake:define_weapon({item_no = 279, owner = "toan", name = "Mardan Twei"})
     g.game.weapons.give({id = "chronicle:weapon:279"})
     g:tick(180)
-    T.deep_eq(g.weights[#g.weights], {multiplier = 3, except = {5, 17}}, "mardan: x3 for Mardan Twei except fish 5 and 17")
-    local n = #g.weights
+    T.deep_eq(g.mult[#g.mult], {multiplier = 3, except = {5, 17}}, "mardan: fishing points x3 for Mardan Twei except fish 5 and 17")
+    local n = #g.mult
     g:tick(360)
-    eq(#g.weights, n, "mardan: set once while it does not change")
+    eq(#g.mult, n, "mardan: set once while it does not change")
   end
 
   -- TQ-22 Mayor -------------------------------------------------------------------------------------------------------
@@ -429,7 +539,7 @@ return function(T)
     g.floors[0] = 1
     g.option(g, 0, 13361)
     eq(g:last(), Y.phase0.journey_progress, "mayor: journey in progress")
-    g.E.set_flag("game_cleared", 1)
+    g.E.set_flag("game_cleared", true)           -- town_credits.lua stores a boolean
     g.option(g, 0, 13361)
     eq(g:last(), Y.phase0.genie_beaten, "mayor: Genie beaten")
     g.fake:define_weapon({item_no = 298, owner = "toan", name = "Chronicle 2"})
@@ -452,14 +562,14 @@ return function(T)
     eq(g:last(), Q.fmt(Y.task_get_template, {floor = 42, ally = "{name4}"}), "mayor: repeat task text")
     g.E.set_flag("mayor_sub", 2)
     -- all stats below caps: roll 250 -> HP priority -> Fruit of Eden
-    for _, id in ipairs({"toan", "xiao", "goro", "ruby", "ungaga", "osmond"}) do g.stats[id] = {def = 50, water = 100, hp = 200} end
+    g:setstats(50, 100, 200)
     g:script(250)
     g.option(g, 0, 13361)
     eq(g:last(), Q.fmt(Y.reward_template, {item = "Fruit of Eden"}), "mayor: roll 250 gives Fruit of Eden")
     eq(g.fake:count(180), 1, "mayor: item 180 given"); eq(g:flag("mayor_sub"), 0, "mayor: sub reset")
     T.deep_eq(g.rolls, {{300}}, "mayor: reward roll Next(300)")
     -- 100-199: defence first, per-ally item through Next(6) retries; only Goro and Osmond below 99
-    for _, id in ipairs({"toan", "xiao", "ruby", "ungaga"}) do g.stats[id].def = 99 end
+    for _, id in ipairs({"toan", "xiao", "ruby", "ungaga"}) do g:setstat(id, "defense", 99) end
     g.E.set_flag("mayor_sub", 2)
     g:script(150, 0, 1, 2)                               -- Toan and Xiao are maxed: retry until Goro (2)
     g.option(g, 0, 13361)
@@ -472,7 +582,7 @@ return function(T)
     eq(g:last(), Q.fmt(Y.reward_template, {item = "Gourd"}), "mayor: roll 50 with thirst room gives the Gourd")
     eq(g.fake:count(182), 1, "mayor: item 182 given")
     -- <100 with thirst maxed (130): second roll Next(100) > 50 -> HP; <= 50 -> defence
-    for id, s in pairs(g.stats) do s.water = 130 end
+    for _, id in ipairs({"toan", "xiao", "goro", "ruby", "ungaga", "osmond"}) do g:setstat(id, "max_water", 130) end
     g.E.set_flag("mayor_sub", 2)
     g:script(10, 80)
     g.option(g, 0, 13361)
@@ -490,7 +600,7 @@ return function(T)
     local g = world()
     local Y = g.E.data.quest_text.mayor
     g.E.set_flag("mayor_phase", 2); g.E.set_flag("mayor_sub", 2)
-    for _, id in ipairs({"toan", "xiao", "goro", "ruby", "ungaga", "osmond"}) do g.stats[id] = {def = 99, water = 120, hp = 250} end
+    g:setstats(99, 120, 250)
     g.option(g, 0, 13361)
     eq(g:last(), Y.all_stats_maxed, "mayor: all maxed line")
     eq(g:flag("mayor_done"), 1, "mayor: done flag"); eq(g:flag("mayor_phase"), 3, "mayor: phase 3")
@@ -509,5 +619,70 @@ return function(T)
     g.fake:save()
     g.fake:load_save(1, 7)
     check(#caps >= 1, "mayor: caps_set called after a load with the Mayor phase set")
+  end
+
+  do -- Mardan: without fishing.points_multiplier_set only the sword bonus is off (the quests still work)
+    local g = world({without = {"fishing.points_multiplier_set"}})
+    g.fake:define_weapon({item_no = 279, owner = "toan", name = "Mardan Twei"})
+    g.game.weapons.give({id = "chronicle:weapon:279"})
+    g:tick(400)
+    eq(#g.mult, 0, "mardan: no multiplier call without the op")
+    eq(#g.fake:logs_matching("points_multiplier_set is missing"), 1, "mardan: missing op logged once")
+    g.option(g, 0, 13872)
+    eq(g:last(), g.E.data.quest_text.fishing.pike.intro, "mardan: Pike quest still works without the op")
+    -- the multiplier is sent again after a load
+    local g2 = world()
+    g2.fake:define_weapon({item_no = 279, owner = "toan", name = "Mardan Twei"})
+    g2.game.weapons.give({id = "chronicle:weapon:279"})
+    g2:tick(180)
+    local n = #g2.mult
+    g2.fake:install(); g2.fake:emit("game.save.loaded", {})
+    eq(#g2.mult, n + 1, "mardan: multiplier re-sent on load")
+  end
+  do -- B2: defense and max_water of every ally are read; unknown stats are not treated as maxed
+    local g = world()
+    local Y = g.E.data.quest_text.mayor
+    g.E.set_flag("mayor_phase", 2); g.E.set_flag("mayor_sub", 2)
+    g:setstats(99, 120, 250)
+    g:setstat("osmond", "defense", 40)               -- only Osmond (not the active character) lacks defence
+    g:script(250, 5)
+    g.option(g, 0, 13361)
+    eq(g:last(), g.E.quests.fmt(Y.reward_template, {item = "Carrot Cookie"}), "mayor: a non-active ally's defence below 99 gives his item")
+    eq(g.fake:count(141), 1, "mayor: item 141 given")
+    g.E.set_flag("mayor_sub", 2)
+    g:setstats(99, 120, 250)
+    g:setstat("ruby", "max_water", 90)               -- thirst of a non-active character
+    g:script(10)
+    g.option(g, 0, 13361)
+    eq(g:last(), g.E.quests.fmt(Y.reward_template, {item = "Gourd"}), "mayor: a non-active ally's thirst below 120 gives the Gourd")
+    -- a character list without those fields: nothing is concluded, mayor_done is not set
+    local g2 = world()
+    g2.E.set_flag("mayor_phase", 2); g2.E.set_flag("mayor_sub", 2)
+    local base = g2.game.characters.get
+    g2.fake:define_op("characters.get", function(a) local c = base(a); c.defense, c.max_water = nil, nil; return c end)
+    g2:script()
+    g2.option(g2, 0, 13361)
+    eq(g2:flag("mayor_done"), 0, "mayor: unknown stats never end the quest line")
+    eq(g2:flag("mayor_sub"), 2, "mayor: reward stays pending while stats are unknown")
+    eq(#g2.fake:logs_matching("lacks defense"), 1, "mayor: unknown stats logged once")
+  end
+  do -- B3: the Genie text with game_cleared stored as a boolean; B5: caps reset for phase 0 on load
+    local g = world({floors = {[0] = 0, 0, 0, 0, 0, 0, -1}})
+    local Y = g.E.data.quest_text.mayor
+    eq(g.E.quests.get("game_cleared"), 0, "Q.get: an unset flag is 0")
+    g.E.set_flag("game_cleared", true)
+    eq(g.E.quests.get("game_cleared"), 1, "Q.get: true reads as 1")
+    g.E.set_flag("game_cleared", false)
+    eq(g.E.quests.get("game_cleared"), 0, "Q.get: false reads as 0")
+    g.E.set_flag("game_cleared", true)
+    g.option(g, 0, 13361)
+    eq(g:last(), Y.phase0.genie_beaten, "mayor: Genie beaten when game_cleared is the boolean true")
+    local n = #g.caps
+    g.fake:install(); g.fake:emit("game.save.loaded", {})
+    T.deep_eq(g.caps[#g.caps], {max_hp_cap = 200, thirst_cap = 100, defense_cap = 99}, "mayor: phase 0 on load restores the retail caps")
+    check(#g.caps > n, "mayor: caps_set called on load")
+    g.E.set_flag("mayor_phase", 1)
+    g.fake:install(); g.fake:emit("game.save.loaded", {})
+    T.deep_eq(g.caps[#g.caps], {max_hp_cap = 250, thirst_cap = 110, defense_cap = 99}, "mayor: phase 1 on load keeps the raised caps")
   end
 end

@@ -117,6 +117,13 @@ E.data.weapon_balance = {
 E.data.weapon_balance_guard = { id = 259, name = "Baselard", char = "Toan", field = "endurance", width = "UShort", base_id = 258, op = "skip_if_equal", value = 30, src = "Weapons.cs:3313" }
 -- Guard: whole block runs only when endurance(Baselard) != 30; ids in ungaga/osmond loops: see weapon_balance rows.
 
+-- Retail hole[] arrays (DC_Web src/game/itemdata.cpp:1220): 271/272/274/284/287 are {2,1,0,0,0,0}, 357 is {2,1,1,0,0,0}.
+-- synth3 (Weapons.cs:3347,3350,3355,3369,3386: hole[2] = 1) / synth4 (Weapons.cs:3540: hole[3] = 1).
+E.data.weapon_holes = {
+  synth3 = {2, 1, 1, 0, 0, 0},
+  synth4 = {2, 1, 1, 1, 0, 0},
+}
+
 E.data.lamb_thresholds = {
   { name = "transform", address_const = "lambTransformThreshold", address = 0x202A1818, width = "Double", value = 0.5, src = "Weapons.cs:3351", decl_src = "Weapons.cs:66" },
   { name = "stats", address_const = "lambStatsThreshold", address = 0x202A188C, width = "Float", value = 0.5, src = "Weapons.cs:3352", decl_src = "Weapons.cs:67" },

@@ -29,7 +29,12 @@ E.data.shops = {
     },
   },
 
-  -- DailyShopItem.cs:59-73 BaseShopChanges (run once at mod start)
+  -- DailyShopItem.cs:59-73 BaseShopChanges (run once at mod start). These are the C# slot writes, kept as the record.
+  -- Chronicle's retail lists (quest/custom_shop.cpp kRetailGoods, a 0x28-byte stride from 0x20292020, so shop = (addr -
+  -- 0x20292020) / 0x28) make the effect: Gaffer (shop 0, 20 goods) slots 12..18 are rewritten, which only removes the
+  -- retail slot 12 (item 92, Attachment Endurance) and shifts the rest up (Fire..Holy 81..85, Dinoslayer 111, Gold
+  -- Bullion 192 end at slot 18); slot 19 is the daily slot. The attachment shop (17, 12 goods) gets slots 12, 13 = an
+  -- append of Metal Breaker 118 and Mimic Breaker 119. See features/shops_stock.lua.
   base_stock = {
     { shop = "Gaffer", addr = 0x20292038, item = 81 },
     { shop = "Gaffer", addr = 0x2029203A, item = 82 },
@@ -40,6 +45,12 @@ E.data.shops = {
     { shop = "Gaffer", addr = 0x20292044, item = 192 },
     { shop = "Fairy King attachment shop", addr = 0x202922E0, item = 118 },
     { shop = "Fairy King attachment shop", addr = 0x202922E2, item = 119 },
+  },
+  -- The same edit as list operations on the retail lists (what the slot writes amount to, DailyShopItem.cs:62-72).
+  base_stock_edits = {
+    gaffer_remove = 92,                    -- Attachment Endurance (retail slot 12) is overwritten and not moved
+    gaffer_daily_slot = 19,                -- DailyShopItem.cs:97 write 0x20292046 = slot 19 (0-based): the 20th good
+    attach_append = { 118, 119 },          -- Metal Breaker, Mimic Breaker after the 12 retail goods
   },
 
   -- DailyShopItem.cs:1-15 shared lists

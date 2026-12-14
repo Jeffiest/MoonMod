@@ -3,8 +3,10 @@
 -- only elements the weapon holds (> 0) are eligible, None always (Ruby skips None). Up goes back, Down forward.
 -- Engine: weapons.element_set (E12; also refreshes visuals incl. Ruby's orbs, replacing CheckElements/0x21F10018),
 -- input.bind/consume, world.get, player.state (motion gate), weapons.get. Popup text: E.data.popups.element_changed.
--- Deviations: the HUD element byte cannot be read, so the current element is tracked per weapon (starting from the
--- strongest element, none if it has none); Osmond's byte 0x21DC4520 (Dayuppy.cs:586) has no op, so Osmond may pick None.
+-- Deviations: the HUD element byte (WEAPON_HAVE.best_elem) is read when the engine reports it (inst.best_elem /
+-- inst.active_element or player.weapon.*); until then the current element is tracked per weapon (starting from the
+-- strongest element, none if it has none). The tracker is kept across floors and cleared on a save load or the title
+-- only. Osmond's byte 0x21DC4520 (Dayuppy.cs:586) has no op, so Osmond may pick None.
 
 local W = E.wx
 local NAMES = {[0] = "Fire", [1] = "Ice", [2] = "Thunder", [3] = "Wind", [4] = "Holy", [5] = "None"}
@@ -55,6 +57,8 @@ E.feature("weapons_element", {"weapons.element_set", "input.bind", "input.consum
     end
     if not inst then return end
     local key = inst.character .. ":" .. inst.slot
+    local real = W.best_elem_name(inst) or W.best_elem_name(p.weapon)
+    if real then cur[key] = real end
     if not cur[key] then
       local best, bv = 6, 0
       for i, v in ipairs(inst.elements or {}) do if v > bv then best, bv = i, v end end
@@ -77,5 +81,5 @@ E.feature("weapons_element", {"weapons.element_set", "input.bind", "input.consum
     local d = E.call("input.consume", {id = "elem_down"})
     if u and u.pressed then try("up") elseif d and d.pressed then try("down") end
   end)
-  E.on("game.scene.entered", function() cur = {} end)
+  W.on_state_loaded(function() cur = {} end)
 end)

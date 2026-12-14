@@ -2,6 +2,7 @@
 -- (TownCharacter.cs:595-615): in areas 23 (Yellow Drops), 40 and 38 (Dark Heaven) the clock is switched on
 -- (0x203A3920 = 0) and given the current time (0x21CD4310 -> 0x202A28F4). Engine E17 world.clock_areas_set runs the
 -- town clock in those areas for as long as the mod is loaded. (Area 40 is in the C#: PLAN_REVIEW row 7.)
+-- These numbers are MapNos (world.get().map_no), not world.get().area_id, which is the last dungeon (review finding 20).
 -- The shop day check of TQ-24 is in shops_stock.lua.
 
 E.feature("town_clock", {"world.clock_areas_set"}, function(E)

@@ -7,7 +7,8 @@
 --   samba_progress (1 = the challenge is on offer), samba_done (1 = done)
 --   mayor_sub (1 = challenge on offer, 2 = done), mayor_floor (the floor is mayor_floor - 1), mayor_ally (character id 0-5)
 -- Ops: game.enemy_defeated (event), entities.query, player.get / player.state, dungeons.fountain_heal_set (E16), world.get.
--- Deviations: "animation id 26/27" (throwing) is read as player.state().action_no. Deaths are counted from game.enemy_defeated
+-- "Animation id 26/27" (throwing, byte 0x21DC4484 = main_motion) is player.state().motion. Slots 0..7 are read with the all-slot query.
+-- Deviations: Deaths are counted from game.enemy_defeated
 -- (native_model_id) instead of scanning hp words; empty slots do not count as kills at floor start.
 local QUESTS = {
   {npc = "macho", name = "quest_macho_done"}, {npc = "gob", name = "quest_gob_done"},
@@ -59,15 +60,15 @@ E.feature("challenges", {"entities.query", "player.state"}, function()
     if E.has("dungeons.fountain_heal_set") then E.call("dungeons.fountain_heal_set", {enabled = on}) end
   end
 
-  local function all_dead()                                       -- slots 0..7 all dead (enemieskilled == 8)
-    local q = E.call("entities.query", {type = "monster"})
-    if not q then return false end
-    for _, m in ipairs(q.entities or {}) do if m.slot and m.slot < 8 and (m.health == nil or m.health.current > 0) then return false end end
+  local function all_dead()                                       -- slots 0..7 all dead (enemieskilled == 8); empty slots count as dead
+    local list = E.monsters_all()
+    if not list then return false end                             -- no all-slot read: never complete on a guess
+    for _, m in ipairs(list) do if m.slot < 8 and E.monster_alive(m) then return false end end
     return true
   end
   local function throwing()
     local st = E.call("player.state")
-    return st and st.active and THROW[st.action_no] or false
+    return st and st.active and THROW[st.motion] or false
   end
 
   E.on_floor(function(f, reason)
@@ -100,9 +101,7 @@ E.feature("challenges", {"entities.query", "player.state"}, function()
           samba.active = true
         elseif toan then
           popup("samba_quest_not_started"); samba.active = false
-        elseif not toan then
-          popup("samba_quest_not_started"); samba.active = false
-        end
+        end                                                       -- any other character: no message (Dungeon.cs:928-944)
         samba.checked = true
       end
       if samba.active then

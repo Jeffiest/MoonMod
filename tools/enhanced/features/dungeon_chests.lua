@@ -2,7 +2,11 @@
 -- Enhanced: CustomChests.cs (all). Tables in E.data.chest_items / chest_weapons / backfloor_items / clown / chest_rules / quest_chest_items.
 -- Ops: dungeons.chests_get (read), dungeons.chests_set + dungeons.clown_rewards_set (E13), items.owned, items.storage (E23, optional),
 -- player.tuning_set (map/monster reveal).
+--   dungeons.chests_get{back_floor=bool} lists the used, non-mimic boxes with their real slot number in .chest (holes are normal);
+--   everything below indexes by that slot number (0-based), never by list position.
 --   dungeons.chests_set{back_floor, chests = {{index = chest number, item, large, trap}}}   large = weapon (big) chest, trap 0..5 on those
+--   Front and back floor are done in one pass on the new floor: game.dungeon.generated{back_floor=true} arrives at floor load, while
+--   the party is still on the front floor, so the back floor's chests are read with chests_get{back_floor=true}.
 --   dungeons.clown_rewards_set{big = {id}, small = {id}}   one id: Enhanced writes the rolled item into every reward slot
 -- Chronicle 2: E.chronicle2_owned() (set by the weapons module); absent means false.
 -- Deviations: chests_get leaves mimics out, so the mimic skip (CC:436-438, id <= 40) is a safety check only. The clown is rolled when a floor is
@@ -60,7 +64,7 @@ end
 -- RS-25 and RS-23/24/27 --------------------------------------------------------------------------------------------------
 E.feature("map_crystal", {"player.tuning_set", "items.owned"}, function()
   E.on_floor(function(f, reason)
-    if reason == "left" or reason == "resumed" then return end
+    if reason == "left" or reason == "resumed" or reason == "front_floor" then return end
     -- CC:376-377, 567-576: owning the Map / Magical Crystal (bag) switches them on for the floor.
     E.tuning_merge({map_reveal = owned_count(233) > 0, monster_reveal = owned_count(234) > 0})
   end)
@@ -69,7 +73,7 @@ end)
 E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "items.owned"}, function()
   local pending
 
-  local function front(f, list, c2)
+  local function front(f, by_slot, c2)
     local d, floor = f.dungeon, f.floor
     local items = copy(D.chest_items[half_table(R.item_table_by_dungeon, d, floor)])
     local weapons = D.chest_weapons[half_table(R.weapon_table_by_dungeon, d, floor)]
@@ -86,13 +90,13 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
     local big = R.big_chest_base + R.big_chest_per_dungeon * d                   -- CC:364-366
     if c2 then big = 2 * big - 1000 end                                          -- CC:368-372
     local has_map, has_mc = owned_count(233) > 0, owned_count(234) > 0           -- CC:376-377 (bag only)
-    local first_is_map = list[1] and list[1].item_id == 233                      -- CC:381 firstChestItem == 233
+    local first_is_map = by_slot[0] ~= nil and by_slot[0].item_id == 233         -- CC:381 firstChestItem == 233 (slot 0)
     local owns = has_map or has_mc
     local start
     if first_is_map then start = owns and 0 or 2 else start = owns and 1 or 3 end   -- offsets 0x00/0x80/0x40/0xC0 (CC:384-403)
     local out = {}
     for i = 0, 7 do
-      local chest = list[start + i + 1]
+      local chest = by_slot[start + i]                                          -- window slots start .. start+7
       local spawn = true
       if i <= 1 and owns then spawn = (i == 0 and has_map) or (i == 1 and has_mc) end   -- CC:410-430
       if chest and spawn and chest.item_id > R.mimic_id_skip.value then
@@ -110,7 +114,7 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
     return out
   end
 
-  local function back(f, list)
+  local function back(f, by_slot)
     local d, floor = f.dungeon, f.floor
     local weapons = D.chest_weapons[half_table(R.weapon_table_by_dungeon, d, floor)]
     local c2 = chronicle2()
@@ -118,9 +122,9 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
     if c2 then big = 2 * big - 1000 end
     local spawned = false                                                         -- itemQuestSpawned = false (CC:497)
     local out = {}
-    for i = 1, 7 do
+    for i = 0, 6 do
       local size = E.rng.next(R.chest_size_roll_range)                            -- rolled before the mimic check (CC:499-501)
-      local chest = list[i]
+      local chest = by_slot[i]
       if chest and chest.item_id > R.mimic_id_skip.value then
         if size < big then
           local v = pick(D.backfloor_items)
@@ -137,26 +141,53 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
     return out
   end
 
+  local function slots_of(g)
+    local by, any = {}, false
+    for _, c in ipairs(g.chests or {}) do if c.chest ~= nil then by[c.chest] = c; any = true end end
+    return by, any
+  end
+
   local function try()
     local p = pending
     if not p then return end
     p.tries = p.tries + 1
-    local g = E.call("dungeons.chests_get")
-    if not g or not g.chests or #g.chests == 0 then
-      if p.tries >= 100 then E.cancel(p.timer); pending = nil end
-      return
+    local c2 = chronicle2()
+    if not p.front_done then
+      local g = E.call("dungeons.chests_get")
+      if g and g.back_floor ~= true then
+        local by, any = slots_of(g)
+        if any then
+          p.front_done = true
+          local chests = front(p.f, by, c2)
+          if #chests > 0 then E.call("dungeons.chests_set", {back_floor = false, chests = chests}) end
+        end
+      end
     end
-    E.cancel(p.timer); pending = nil
-    table.sort(g.chests, function(a, b) return a.chest < b.chest end)
-    local chests = p.back and back(p.f, g.chests) or front(p.f, g.chests, chronicle2())
-    if #chests > 0 then E.call("dungeons.chests_set", {back_floor = p.back, chests = chests}) end
+    if p.front_done and not p.back_done then                                      -- the back floor is built right after the front one
+      p.back_tries = p.back_tries + 1
+      local g = E.call("dungeons.chests_get", {back_floor = true})
+      local by, any = {}, false
+      if g and g.back_floor == true then by, any = slots_of(g) end
+      if any then
+        p.back_done = true
+        local chests = back(p.f, by)
+        if #chests > 0 then E.call("dungeons.chests_set", {back_floor = true, chests = chests}) end
+      end
+    end
+    if (p.front_done and (p.back_done or p.back_tries >= 100)) or (not p.front_done and p.tries >= 100) then
+      E.cancel(p.timer); pending = nil
+    end
   end
 
   E.on_floor(function(f, reason)
-    if reason ~= "new_floor" and reason ~= "back_floor" then return end
+    if reason == "left" or reason == "resumed" then
+      if pending then E.cancel(pending.timer); pending = nil end
+      return
+    end
+    if reason ~= "new_floor" then return end
     if pending then E.cancel(pending.timer); pending = nil end
     if f.event_floor then return end                                              -- only floors that start CheckSpawns (Dungeon.cs:301)
-    pending = {f = {dungeon = f.dungeon, floor = f.floor}, back = reason == "back_floor", tries = 0}
+    pending = {f = {dungeon = f.dungeon, floor = f.floor}, tries = 0, back_tries = 0}
     pending.timer = E.every(E.ms(100), try)
     try()
   end)
@@ -182,7 +213,7 @@ E.feature("clown_rewards", {"dungeons.clown_rewards_set"}, function()
     E.last_clown = {big = big, small = small}
   end
   E.on_floor(function(f, reason)
-    if (reason == "new_floor" or reason == "back_floor") and not f.event_floor then roll(f) end
+    if reason == "new_floor" and not f.event_floor then roll(f) end
   end)
   E.on("game.dungeon.clown", function() if E.floor.in_dungeon and not E.floor.event_floor then roll(E.floor) end end)
 end)

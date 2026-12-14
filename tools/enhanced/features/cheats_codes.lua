@@ -1,6 +1,6 @@
 -- RS-13..18 Cheat codes: a 10-input buffer read while the dungeon is paused. RS-19 (debug menus) is not ported.
 -- Enhanced: CheatCodes.cs:36-185 (Monitor), 187-272 (the cheats). Poll every 50 ms (3 ticks).
--- Ops: input.bind/state (E.pad), world.get, combat.register_player_formula (God Mode), items.give, items.attachment_give (E5),
+-- Ops: input.pad_get or input.bind/state (E.pad), world.get (.paused), combat.register_player_formula (God Mode), items.give, items.attachment_give (E5),
 -- economy.get/add, dungeons.deepest_floor_set (E4). Debug menus (CheatCodes.cs:233-241, DebugOptions 275-300, the retail
 -- item/dungeon debug menus) are skipped: no op exists to open them; the two code sequences are not read.
 local P = E.pad
@@ -17,14 +17,15 @@ local CODES = {
 }
 E.cheat_codes = CODES
 
--- CheatCodes.cs:310-342 InitializeBD: the 32 bytes of the Broken Dagger attachment record.
-local BROKEN_DAGGER = {90, 0, 1, 0, 226, 54, 0, 0, 0, 3, 0, 3, 0, 3, 0, 3,
-                       99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}
-E.broken_dagger_bytes = BROKEN_DAGGER
+-- CheatCodes.cs:310-342 InitializeBD: the 32 bytes of the Broken Dagger attachment record, as E5's stats (ENGINE_OPS E5):
+-- bytes 9/11/13/15 = 3 are the four base stats, bytes 16..31 = 99 are the 16 slayer values, bytes 4..5 (226, 54) = 14050 the ABS.
+local BROKEN_DAGGER = {attack = 3, endurance = 3, speed = 3, magic = 3, abs = 14050,
+                       slayers = {99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}}
+E.broken_dagger_stats = BROKEN_DAGGER
 
 local P_ = E.data.popups
 
-E.feature("cheats_codes", {"input.state", "world.get"}, function()
+E.feature("cheats_codes", {"world.get"}, function()
   local inputs, previous, god = {}, 0, false
 
   local function add(m)                                        -- CheatCodes.cs:149-166 Add
@@ -49,7 +50,7 @@ E.feature("cheats_codes", {"input.state", "world.get"}, function()
   end
   local function broken_dagger()                                -- :203-208
     say(P_.cheat_broken_dagger)
-    if E.has("items.attachment_give") then E.call("items.attachment_give", {id = 90, bytes = BROKEN_DAGGER}) end
+    if E.has("items.attachment_give") then E.call("items.attachment_give", {id = 90, stats = BROKEN_DAGGER}) end
   end
   local function powerup_powders()                              -- :210-218
     say(P_.cheat_powerup_powders_10)
@@ -74,7 +75,7 @@ E.feature("cheats_codes", {"input.state", "world.get"}, function()
   end
 
   E.every(E.ms(50), function()
-    if not P.paused() then return end                           -- Player.CheckDunIsPaused()
+    if not P.paused() then return end                           -- Player.CheckDunIsPaused() = gameTask 155 (world.get().paused)
     local m = P.mask()
     if m ~= 0 and m ~= previous then add(m); previous = m end   -- previous only moves on a non-zero input (CheatCodes.cs:68-75)
     if matches(CODES.godmode) then toggle_god(); used() end

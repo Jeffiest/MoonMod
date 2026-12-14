@@ -32,7 +32,7 @@ E.data.popups = {
   -- Dungeon.cs:541 : Dayuppy.DisplayMessage("You completed Jake's quest!\nWell done!", 2, 30, 4000);
   quest_jake_done = { text = "You completed Jake's quest!\nWell done!", lines = 2, width = 30, ms = 4000, src = "Dungeon.cs:541" },
   -- Dungeon.cs:561 : Dayuppy.DisplayMessage("You completed Chief Bonka´s quest!\nWell done!", 2, 35, 4000);
-  quest_bonka_done = { text = "You completed Chief Bonka´s quest!\nWell done!", lines = 2, width = 35, ms = 4000, src = "Dungeon.cs:561" },
+  quest_bonka_done = { text = "You completed Chief Bonka's quest!\nWell done!", lines = 2, width = 35, ms = 4000, src = "Dungeon.cs:561" },
   -- Dungeon.cs:693 : Dayuppy.DisplayMessage("A mysterious enemy lurks\naround. Be careful!", 2, 24, 4000);
   mysterious_enemy_warning = { text = "A mysterious enemy lurks\naround. Be careful!", lines = 2, width = 24, ms = 4000, src = "Dungeon.cs:693" },
   -- Dungeon.cs:931 : Dayuppy.DisplayMessage("Samba's quest started!\nClear all enemies using only Dagger!\nUsing a throwable also\ncancels the mission.", 4, 40, 8000);

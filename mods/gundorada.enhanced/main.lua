@@ -6,18 +6,68 @@
 -- tools/enhanced/build.py joins them into mods/gundorada.enhanced/main.lua. Edit the sources, not main.lua.
 --
 -- Comments of the form "Enhanced: File.cs:123" name the original code each rule is ported from.
+--
+-- Core API (for feature modules):
+--   E.has(path)                 op or event supported here (and, for ops, permitted by mod.json; see E.permissions)
+--   E.call(path, ...)           pcall'd game.<path>(...): result, or nil plus {code, message}
+--   E.log(level, text)          level debug|info|warning|error ("warn" is accepted and sent as "warning")
+--   E.setting(id, fallback)     a mod.json setting
+--   E.rng.next(n) / next(a, b)  C# System.Random.Next semantics (next(0) and next(a, a) return 0 / a)
+--   E.popup(text, ms)           the game's message box (E25) or a notification
+--   E.on(event, fn)             one engine subscription per event, every handler pcall'd
+--   E.after(frames, fn) / E.every(frames, fn) / E.cancel(t) / E.ms(ms) / E.frame   tick timers
+--   E.world() / E.player()      world.get() / player.get() results cached for the current tick (read-only tables)
+--   E.uncache()                 drop that cache (after a write that changes what world.get/player.get report)
+--   E.flag(name, default) / E.set_flag(name, value)   per-save flags (see "Per-save state")
+--   E.on_state_loaded(fn)       fn(info) runs when the flags for a game are ready (see "Per-save state")
+--   E.feature(id, needs, setup) / E.start()            feature registry
 
-local E = {features = {}, data = {}, state = nil, frame = 0}
+local E = {features = {}, data = {}, state = nil, state_key = nil, frame = 0}
 
 -- Calls ------------------------------------------------------------------------------------------------------------
 -- Every game call goes through E.call("domain.op", args). An op the running engine does not bind (an older DC_Web,
 -- or one of the Enhanced engine additions missing) returns nil plus an error, and E.has() lets a feature switch itself
 -- off up front instead of failing each frame.
+-- moonmod.api.supports searches only the operation catalogue (DC_Web api.cpp:491), so event names are checked against
+-- game.events.list() instead. Runtime events (runtime.*, game.tick) are always there.
+-- supports() looks at capabilities only, not at the manifest's permissions (lua_runtime.cpp:2601-2608 refuses the call
+-- later with permission_denied). E.permissions is the mod.json "permissions" list (the test suite checks the two match):
+-- an op whose catalogue permission (moonmod.api.list) is not in it counts as unsupported. A call refused with
+-- permission_denied also turns the op off for the rest of the session and is logged once.
+E.permissions = {"storage.read", "storage.write", "game.read", "game.write", "content.register", "scripts.override"}
+
 local supported = {}
+local events = nil
+local function event_set()
+  if events then return events end
+  events = {["game.tick"] = true, ["runtime.loaded"] = true, ["runtime.unloaded"] = true}
+  local ok, r = pcall(function() return game.events.list() end)
+  if ok and type(r) == "table" and type(r.events) == "table" then
+    for _, ev in ipairs(r.events) do if type(ev) == "table" and ev.name then events[ev.name] = true end end
+  end
+  return events
+end
+local op_permission = nil
+local function permitted(path)
+  if op_permission == nil then
+    op_permission = {}
+    local ok, list = pcall(function() return moonmod.api.list() end)
+    if ok and type(list) == "table" then
+      for _, o in ipairs(list) do
+        if type(o) == "table" and type(o.path) == "string" then op_permission[o.path] = o.permission end
+      end
+    end
+  end
+  local need = op_permission[path]
+  if type(need) ~= "string" or need == "" then return true end
+  for _, p in ipairs(E.permissions) do if p == need then return true end end
+  return false
+end
 function E.has(path)
   if supported[path] == nil then
     local ok, yes = pcall(function() return moonmod.api.supports(path) end)
-    supported[path] = (ok and yes) and true or false
+    if ok and yes then supported[path] = permitted(path)
+    else supported[path] = event_set()[path] and true or false end
   end
   return supported[path]
 end
@@ -31,15 +81,28 @@ local function resolve(path)
   return type(fn) == "function" and fn or nil
 end
 
+local LEVELS = {debug = true, info = true, warning = true, error = true}
+-- moonmod.log refuses any other level and logs nothing (lua_runtime.cpp:3481-3486).
+function E.log(level, text)
+  if level == "warn" then level = "warning" elseif not LEVELS[level] then level = "info" end
+  pcall(moonmod.log, level, "[enhanced] " .. tostring(text))
+end
+
+local denied_logged = {}
 function E.call(path, ...)
   local fn = resolve(path)
   if not fn then return nil, {code = "unsupported", message = path .. " is not in this engine"} end
   local ok, a, b = pcall(fn, ...)
   if not ok then return nil, {code = "failed", message = tostring(a)} end
+  if a == nil and type(b) == "table" and b.code == "permission_denied" then
+    supported[path] = false
+    if not denied_logged[path] then
+      denied_logged[path] = true
+      E.log("warning", path .. " is off: " .. tostring(b.message or "permission denied") .. " (add it to mod.json)")
+    end
+  end
   return a, b
 end
-
-function E.log(level, text) pcall(moonmod.log, level, "[enhanced] " .. tostring(text)) end
 
 function E.setting(id, fallback)
   local v = moonmod.settings.get(id)
@@ -47,10 +110,13 @@ function E.setting(id, fallback)
   return v
 end
 
--- Random numbers with C#'s System.Random.Next semantics: next(n) is 0..n-1, next(a, b) is a..b-1.
+-- Random numbers with C#'s System.Random.Next semantics: next(n) is 0..n-1 (next(0) is 0), next(a, b) is a..b-1.
 E.rng = {}
 function E.rng.next(a, b)
-  if b == nil then return math.random(0, a - 1) end
+  if b == nil then
+    if a <= 1 then return 0 end
+    return math.random(0, a - 1)
+  end
   if b <= a then return a end
   return math.random(a, b - 1)
 end
@@ -86,22 +152,54 @@ function E.on(name, fn)
 end
 
 -- Timers count game ticks (60 per second); Enhanced's millisecond sleeps are converted with E.ms().
+-- E.frame is 0 until the first game.tick, which carries the runtime's frame number (a large number after a mid-session
+-- enable or a hot reload). A timer created before that tick is placed when it arrives, counting its delay from the
+-- frame before it, so setup's timers do not all come due at once on the first tick.
+-- E.every spreads its timers: the n-th E.every first runs (n mod interval) frames after its interval, so polls with the
+-- same interval made at the same time fall on different ticks. Later runs keep the interval.
 local timers = {}
+local synced = false
+local every_count = 0
 function E.ms(ms) return math.max(1, math.floor(ms * 60 / 1000 + 0.5)) end
+local function place(t, base) t.at = base + t.delay; t.delay = nil end
 function E.after(frames, fn)
-  local t = {at = E.frame + math.max(1, frames), fn = fn}
+  local t = {delay = math.max(1, frames), fn = fn}
+  if synced then place(t, E.frame) end
   table.insert(timers, t)
   return t
 end
 function E.every(frames, fn)
-  frames = math.max(1, frames)
-  local t = {every = frames, at = E.frame + frames, fn = fn}
+  frames = math.max(1, math.floor(frames))
+  local t = {every = frames, delay = frames + every_count % frames, fn = fn}
+  every_count = every_count + 1
+  if synced then place(t, E.frame) end
   table.insert(timers, t)
   return t
 end
+function E.cancel(t) if t then t.cancelled = true; t.every = nil end end
+
+-- Per-tick cache of world.get / player.get (several polls ask for them on the same tick).
+local tick_cache = {}
+local function cached(path)
+  local c = tick_cache[path]
+  if not c then c = {E.call(path)}; tick_cache[path] = c end
+  return c[1], c[2]
+end
+function E.world() return cached("world.get") end
+function E.player() return cached("player.get") end
+function E.uncache() tick_cache = {} end
+
+local on_first_tick   -- set by the per-save state section
 
 E.on("game.tick", function(ev)
+  tick_cache = {}
+  if not synced then
+    synced = true
+    local now = ev.frame or (E.frame + 1)
+    for _, t in ipairs(timers) do if t.delay then place(t, now - 1) end end
+  end
   E.frame = ev.frame or (E.frame + 1)
+  if on_first_tick then local f = on_first_tick; on_first_tick = nil; f() end
   local i = 1
   while i <= #timers do
     local t = timers[i]
@@ -117,57 +215,206 @@ E.on("game.tick", function(ev)
     end
   end
 end)
-function E.cancel(t) if t then t.cancelled = true; t.every = nil end end
 
 -- Per-save state ---------------------------------------------------------------------------------------------------
 -- Enhanced keeps its flags in unused bytes of the game's save (Resources/enhancedmodflagaddresses.txt), so they go
--- back to the saved values when a save is reloaded. Here E.state is the live copy for the loaded slot. With the save
--- events (engine addition E24) it is written to the mod's save data only when the game itself saves, and read back
--- when a save is loaded; without them it is written through at once.
+-- back to the saved values when a save is reloaded. Here E.state = {flags = {...}, v = 1} is the live copy for the game
+-- being played, and E.state_key the mod save key it belongs to ("slot:<id>:<generation>"), or nil when it belongs to
+-- no save yet (a new game before its first save, a sandbox or co-op visit session).
+--
+-- save.slot_id is the config's "last saved/loaded file", not "the save in memory" (memorycardaccess.cpp:98-104), and
+-- each call stats the slot file and parses state.json. So the key is read only on game.scene.entered, the save events
+-- and the session events, and cached; E.flag is a table read.
+--
+-- What is a load, a save, a new game:
+--  * Title scene: the live state is dropped. The first non-title scene after it "enters the game": with the save
+--    events (E24) a game.save.loaded seen at the title means that save's state is already loaded; no load event means a
+--    new game, which starts fresh and is stored nowhere until its first save. Without E24 the state stored under the
+--    current slot key is read (so a new game reads the last-used slot's flags until it saves: a known limit).
+--  * game.save.loaded (E24): the state stored under that save's key replaces the live one.
+--  * game.save.written (E24): the live state is written under the save's key. A new key (first save, or "load slot 1,
+--    save to slot 2") carries the live state over; it never reloads.
+--  * A key change seen on a later scene entry (no title in between) is a save the mod did not hear about: carried too.
+--    Dark Cloud loads saves only from the title, so a mid-game load cannot look like this.
+--  * game.session.started (sandbox, co-op visit; slot_id is nil there): a fresh state that is never stored.
+--    game.session.ended drops it.
+--  * A mid-session enable or hot reload (first tick, no scene seen, world.get answers): the current slot's state.
+--
+-- Saving: with game.save.written (E.save_mode == "commit_on_save") the state is written only when the game saves, so
+-- it reloads with the save like Enhanced's in-save bytes. Without it (E.save_mode == "write_through") each flag change
+-- is written at once (only when the value changes): progress is kept, but a reload without saving keeps the flags while
+-- the game rolls back (a reward flag can outlive the reward item). That is the fallback until E24 is in the engine.
+--
+-- E.on_state_loaded(fn): fn(info) runs, pcall'd, each time the flags for a game are ready, with the world loaded:
+--   on the first non-title scene of a game (info.reason "enter", or "new_game"), after a save is loaded (info.reason
+--   "load"; at the next non-title scene if the load happened at the title), at a sandbox/visit session start
+--   ("session"), and on the first tick of a mid-session enable or hot reload ("enable"). info.key is E.state_key.
+-- Features put their "re-apply saved state" code here (stat caps, sea visibility, zones, item flags, shop day, Zeus
+-- attack, ...) instead of in setup (which runs at the title, before any save is loaded) or on raw game.save.loaded.
+-- It does not run on a save (the state does not change) or on ordinary scene changes.
+local SAVE_WRITTEN, SAVE_LOADED = "game.save.written", "game.save.loaded"
+local commit_on_save = E.has(SAVE_WRITTEN)
+local has_loaded_event = E.has(SAVE_LOADED)
+E.save_mode = commit_on_save and "commit_on_save" or "write_through"
+
+local st = {
+  key = nil,            -- the slot key last read (cache of save.slot_id)
+  at_title = false,     -- the last scene entered was the title
+  in_game = false,      -- a non-title scene was entered (or the enable probe found a loaded game)
+  origin = nil,         -- how E.state was made: lazy | enter | new_game | load | session | enable
+  dirty = false,        -- set_flag since the state was made
+  pending = nil,        -- reason of an on_state_loaded run waiting for the next non-title scene
+  session = false,      -- a sandbox / visit session is running
+}
+local loaded_fns = {}
+function E.on_state_loaded(fn) table.insert(loaded_fns, fn) end
+
 local function slot_key()
   local s = E.call("save.slot_id")
-  if not s or not s.slot_id then return nil end
+  if type(s) ~= "table" or s.slot_id == nil then return nil end
   return "slot:" .. tostring(s.slot_id) .. ":" .. tostring(s.slot_generation)
+end
+local function read_key() st.key = slot_key(); return st.key end
+local function key_of(ev)
+  if type(ev) == "table" and ev.slot_id ~= nil then
+    st.key = "slot:" .. tostring(ev.slot_id) .. ":" .. tostring(ev.slot_generation)
+    return st.key
+  end
+  return read_key()
 end
 
 local function fresh_state() return {flags = {}, v = 1} end
-
-function E.load_state()
-  local key = slot_key() or "slot:none"
-  local stored = E.call("save.get", key)
-  E.state = type(stored) == "table" and stored or fresh_state()
-  E.state_key = key
+local function use(state, key, origin)
+  E.state, E.state_key, st.origin, st.dirty = state, key, origin, false
+end
+local function load_from(key, origin)
+  local stored = key and E.call("save.get", key)
+  use(type(stored) == "table" and type(stored.flags) == "table" and stored or fresh_state(), key, origin)
 end
 
-function E.commit_state()
-  if not E.state then return end
-  -- A live copy that belongs to another slot is dropped, never written under this slot's key.
-  if (slot_key() or "slot:none") ~= E.state_key then E.load_state(); return end
-  E.call("save.set", E.state_key, E.state)
+local function commit()
+  if E.state and E.state_key and not st.session then E.call("save.set", E.state_key, E.state) end
+end
+function E.commit_state() commit() end
+function E.load_state() load_from(read_key(), "load") end
+
+local function fire(reason)
+  st.pending = nil
+  local info = {reason = reason, key = E.state_key}
+  for _, fn in ipairs(loaded_fns) do
+    local ok, err = pcall(fn, info)
+    if not ok then E.log("error", "on_state_loaded: " .. tostring(err)) end
+  end
 end
 
--- The live copy always belongs to the slot now loaded: a load that skips the title (or any slot change) reloads it.
-local function current()
-  if not E.state or (slot_key() or "slot:none") ~= E.state_key then E.load_state() end
+-- A flag read before the game is entered (setup at the title, or a feature at load) reads the current slot; the
+-- first non-title scene decides again.
+local function ensure()
+  if E.state then return end
+  if st.session then use(fresh_state(), nil, "session")
+  else load_from(read_key(), st.in_game and "enter" or "lazy") end
 end
-local write_through = not E.has("game.save.written")
+
 function E.flag(name, default)
-  current()
+  ensure()
   local v = E.state.flags[name]
   if v == nil then return default end
   return v
 end
 function E.set_flag(name, value)
-  current()
+  ensure()
+  local old = E.state.flags[name]
   E.state.flags[name] = value
-  if write_through then E.commit_state() end
+  st.dirty = true
+  if not commit_on_save and (old ~= value or type(value) == "table") then commit() end
 end
 
-E.on("game.save.written", function() E.commit_state() end)
-E.on("game.save.loaded", function() E.load_state() end)
+local function carry(key)
+  E.state_key = key
+  commit()
+end
+
+local function enter_game(from_title)
+  if st.origin == "load" then
+    -- game.save.loaded already put that save's state in place
+  elseif has_loaded_event and from_title then
+    read_key()
+    use(fresh_state(), nil, "new_game")
+  else
+    load_from(read_key(), "enter")
+  end
+  st.in_game = true
+  fire(st.origin == "new_game" and "new_game" or (st.pending or "enter"))
+end
+
 E.on("game.scene.entered", function(ev)
-  if ev.scene_id == "title" then E.state = nil end
+  tick_cache = {}
+  if ev.scene_id == "title" then
+    if st.session then return end
+    E.state, E.state_key, st.origin, st.pending = nil, nil, nil, nil
+    st.at_title, st.in_game = true, false
+    return
+  end
+  local from_title = st.at_title
+  st.at_title = false
+  if st.session then
+    ensure()
+    st.in_game = true
+    if st.pending then fire(st.pending) end
+    return
+  end
+  if not E.state or from_title or not st.in_game or st.origin == "lazy" then
+    enter_game(from_title)
+    return
+  end
+  local key = slot_key()
+  if key ~= st.key then
+    st.key = key
+    if st.origin == "enable" and not st.dirty then
+      -- enabled mid-session (perhaps at the title after a game) and nothing changed since: read it as a load
+      load_from(key, "enable")
+      fire("load")
+    elseif key then
+      carry(key)
+    end
+  end
+  if st.pending then fire(st.pending) end
 end)
+
+E.on(SAVE_LOADED, function(ev)
+  st.session = false
+  load_from(key_of(ev), "load")
+  if st.at_title or not st.in_game and not E.call("world.get") then st.pending = "load"
+  else st.in_game = true; fire("load") end
+end)
+
+E.on(SAVE_WRITTEN, function(ev)
+  if st.session then return end
+  local key = key_of(ev)
+  if not key or not E.state then return end
+  carry(key)
+end)
+
+E.on("game.session.started", function()
+  st.session = true
+  use(fresh_state(), nil, "session")
+  st.pending = "session"
+end)
+E.on("game.session.ended", function()
+  if not st.session then return end
+  st.session, st.in_game = false, false
+  if st.origin == "session" then E.state, E.state_key, st.origin = nil, nil, nil end
+  st.pending = nil
+end)
+
+-- Mid-session enable / hot reload: no scene event has been seen, and the game answers world.get.
+on_first_tick = function()
+  if st.in_game or st.at_title or st.session then return end
+  if not E.call("world.get") then return end
+  if not E.state or st.origin == "lazy" then load_from(read_key(), "enable") end
+  st.in_game = true
+  fire(st.origin == "load" and "load" or "enable")
+end
 
 -- Feature registry -------------------------------------------------------------------------------------------------
 -- E.feature(id, setup): setup(E) runs once at load. A feature that needs engine ops lists them in `needs`; if any is
@@ -182,7 +429,7 @@ function E.start()
     local missing = {}
     for _, op in ipairs(f.needs) do if not E.has(op) then table.insert(missing, op) end end
     if #missing > 0 then
-      E.log("warn", f.id .. " is off: this engine lacks " .. table.concat(missing, ", "))
+      E.log("warning", f.id .. " is off: this engine lacks " .. table.concat(missing, ", "))
     else
       local ok, err = pcall(f.setup, E)
       if not ok then E.log("error", f.id .. " failed to start: " .. tostring(err)) end
@@ -1784,7 +2031,7 @@ E.data.dungeons = {
   -- SideQuestManager.cs:8-31 monster-quest enemy names and enemy ids, plus fish tables (fish id key at SideQuestManager.cs:19).
   DBCEnemies = { "Master Jackets", "Dashers", "Mimics", "Dragons" },  -- SideQuestManager.cs:8
   WOFEnemies = { "Fliflis", "Earth Diggers", "Mimics", "Werewolves" },  -- SideQuestManager.cs:9
-  ShipwreckEnemies = { "Gunnys", "Gyons", "Mimics", "Pirate´s Chariots" },  -- SideQuestManager.cs:10
+  ShipwreckEnemies = { "Gunnys", "Gyons", "Mimics", "Pirate's Chariots" },  -- SideQuestManager.cs:10
   SMEnemies = { "Golems", "Dunes", "Mimics", "Blue Dragons" },  -- SideQuestManager.cs:11
   MoonSeaEnemies = { "Moon Diggers", "Space Gyons", "Mimics", "Crescent Barons" },  -- SideQuestManager.cs:12
   GOFEnemies = { "Rash Dashers", "Jokers", "Mimics", "Alexanders" },  -- SideQuestManager.cs:13
@@ -2122,7 +2369,7 @@ E.data.popups = {
   -- Dungeon.cs:541 : Dayuppy.DisplayMessage("You completed Jake's quest!\nWell done!", 2, 30, 4000);
   quest_jake_done = { text = "You completed Jake's quest!\nWell done!", lines = 2, width = 30, ms = 4000, src = "Dungeon.cs:541" },
   -- Dungeon.cs:561 : Dayuppy.DisplayMessage("You completed Chief Bonka´s quest!\nWell done!", 2, 35, 4000);
-  quest_bonka_done = { text = "You completed Chief Bonka´s quest!\nWell done!", lines = 2, width = 35, ms = 4000, src = "Dungeon.cs:561" },
+  quest_bonka_done = { text = "You completed Chief Bonka's quest!\nWell done!", lines = 2, width = 35, ms = 4000, src = "Dungeon.cs:561" },
   -- Dungeon.cs:693 : Dayuppy.DisplayMessage("A mysterious enemy lurks\naround. Be careful!", 2, 24, 4000);
   mysterious_enemy_warning = { text = "A mysterious enemy lurks\naround. Be careful!", lines = 2, width = 24, ms = 4000, src = "Dungeon.cs:693" },
   -- Dungeon.cs:931 : Dayuppy.DisplayMessage("Samba's quest started!\nClear all enemies using only Dagger!\nUsing a throwable also\ncancels the mission.", 4, 40, 8000);
@@ -2199,7 +2446,12 @@ E.data.shops = {
     },
   },
 
-  -- DailyShopItem.cs:59-73 BaseShopChanges (run once at mod start)
+  -- DailyShopItem.cs:59-73 BaseShopChanges (run once at mod start). These are the C# slot writes, kept as the record.
+  -- Chronicle's retail lists (quest/custom_shop.cpp kRetailGoods, a 0x28-byte stride from 0x20292020, so shop = (addr -
+  -- 0x20292020) / 0x28) make the effect: Gaffer (shop 0, 20 goods) slots 12..18 are rewritten, which only removes the
+  -- retail slot 12 (item 92, Attachment Endurance) and shifts the rest up (Fire..Holy 81..85, Dinoslayer 111, Gold
+  -- Bullion 192 end at slot 18); slot 19 is the daily slot. The attachment shop (17, 12 goods) gets slots 12, 13 = an
+  -- append of Metal Breaker 118 and Mimic Breaker 119. See features/shops_stock.lua.
   base_stock = {
     { shop = "Gaffer", addr = 0x20292038, item = 81 },
     { shop = "Gaffer", addr = 0x2029203A, item = 82 },
@@ -2210,6 +2462,12 @@ E.data.shops = {
     { shop = "Gaffer", addr = 0x20292044, item = 192 },
     { shop = "Fairy King attachment shop", addr = 0x202922E0, item = 118 },
     { shop = "Fairy King attachment shop", addr = 0x202922E2, item = 119 },
+  },
+  -- The same edit as list operations on the retail lists (what the slot writes amount to, DailyShopItem.cs:62-72).
+  base_stock_edits = {
+    gaffer_remove = 92,                    -- Attachment Endurance (retail slot 12) is overwritten and not moved
+    gaffer_daily_slot = 19,                -- DailyShopItem.cs:97 write 0x20292046 = slot 19 (0-based): the 20th good
+    attach_append = { 118, 119 },          -- Metal Breaker, Mimic Breaker after the 12 retail goods
   },
 
   -- DailyShopItem.cs:1-15 shared lists
@@ -2302,6 +2560,117 @@ E.data.shops = {
   hardening_powder = { item = 172, addr = 0x20291CEE, price = 1 },
   -- TownCharacter.cs:118 Matador fishing cost
   matador_fishing_cost = { addr = 0x20292A3E, cost = 2000 },
+}
+
+end
+-- ==== data/text_keys.lua ====
+do
+-- Chronicle language-file keys ("<message file key>.<id>") of the messages the Enhanced port rewrites.
+-- Generated from lang-export of the PAL game data (dc1tk lang-export; key names checked against DC_Web docs/LOCALIZATION.md).
+-- Evidence (English text of each key) is in plan/text-keys.md. Shape follows E.town.TEXT_KEYS (features/town_text.lua):
+-- set E.town.TEXT_KEYS = E.data.text_keys (or copy the fields) to switch the town_text feature on.
+E.data = E.data or {}
+E.data.text_keys = {
+  intro = "opdat.optext.101",                       -- TQ-11: "Hi there...{page}Can you hear me...{page}Open your eyes.{page}Wake up!{page}Hey!!" (5 pages, as the replacement)
+  fairy_king_renee = "gedit.e01.in.i01h01.i01h01.209", -- TQ-10: whole Fairy King message; the replaced sentence is its page "The only place you can call for your allies is inside a dungeon."
+  fishing_disabled = {  -- TQ-09, per area id (message 21 of the town file; area 19 = East Harbor = s09)
+    [0] = "gedit.e01.e01.21",
+    [1] = "gedit.e02.e02.21",
+    [19] = "gedit.s09.s09.21",
+    [3] = "gedit.e04.e04.21",
+  },
+  -- TQ-05: finished[area][npc] = that NPC's own "It's finished!" answer (talk block start + 5; block = 20 * PEOPLE2 index + 20, see plan/text-keys.md).
+  -- Enhanced instead rewrites ONE random-pool line per area (finished_enhanced_target) and repoints the menu option to it.
+  finished = {
+    norune = {
+      macho = "gedit.e01.e01talk.85",
+      gaffer = "gedit.e01.e01talk.245",
+      gina = "gedit.e01.e01talk.205",
+      laura = "gedit.e01.e01talk.225",
+      alnet = "gedit.e01.e01talk.185",
+      pike = "gedit.e01.e01talk.125",
+      komacho = "gedit.e01.e01talk.65",
+      carl = "gedit.e01.e01talk.165",
+      paige = "gedit.e01.e01talk.145",
+      renee = "gedit.e01.e01talk.265",
+      claude = "gedit.e01.e01talk.45",
+      hag = "gedit.e01.e01talk.105",
+      mayor = "gedit.e01.e01talk.285",
+    },
+    matataki = {
+      ro = "gedit.e02.e02talk.225",
+      annie = "gedit.e02.e02talk.245",
+      momo = "gedit.e02.e02talk.205",
+      pao = "gedit.e02.e02talk.165",
+      gob = "gedit.e02.e02talk.125",
+      kye = "gedit.e02.e02talk.185",
+      baron = "gedit.e02.e02talk.25",
+      cacao = "gedit.e02.e02talk.85",
+      kululu = "gedit.e02.e02talk.65",
+      bunbuku = "gedit.e02.e02talk.45",
+      couscous = "gedit.e02.e02talk.105",
+      mr_mustache = "gedit.e02.e02talk.145",
+    },
+    queens = {
+      king = "gedit.e03.e03talk.145",
+      sam = "gedit.e03.e03talk.245",
+      ruty = "gedit.e03.e03talk.45",
+      suzy = "gedit.e03.e03talk.85",
+      lana = "gedit.e03.e03talk.65",
+      basker = "gedit.e03.e03talk.125",
+      stew = "gedit.e03.e03talk.165",
+      joker = "gedit.e03.e03talk.105",
+      phil = "gedit.e03.e03talk.265",
+      jake = "gedit.e03.e03talk.185",
+      wilder = "gedit.e03.e03talk.225",
+      yaya = "gedit.e03.e03talk.205",
+      jack = "gedit.e03.e03talk.25",
+    },
+    muska = {
+      jibubu = "gedit.e04.e04talk.45",
+      chief_bonka = "gedit.e04.e04talk.25",
+      zabo = "gedit.e04.e04talk.65",
+      mikara = "gedit.e04.e04talk.85",
+      nagita = "gedit.e04.e04talk.105",
+      devia = "gedit.e04.e04talk.125",
+      enga = "gedit.e04.e04talk.145",
+      brooke = "gedit.e04.e04talk.165",
+      gron = "gedit.e04.e04talk.185",
+      toto = "gedit.e04.e04talk.205",
+      gosuke = "gedit.e04.e04talk.225",
+    },
+  },
+  finished_enhanced_target = {
+    norune = "gedit.e01.e01talk.267",
+    matataki = "gedit.e02.e02talk.187",
+    queens = "gedit.e03.e03talk.167",
+    muska = "gedit.e04.e04talk.167",
+  },
+  -- TQ-06: talk-menu messages (4 lines: Hello / rebuild / ...). outside = id 10, built = id 11, storage keeper = id 12, shop keeper = id 13.
+  talk_menu = {
+    norune = { outside = "gedit.e01.e01talk.10", built = "gedit.e01.e01talk.11", storage = "gedit.e01.e01talk.12", shop = "gedit.e01.e01talk.13" },
+    matataki = { outside = "gedit.e02.e02talk.10", built = "gedit.e02.e02talk.11", storage = "gedit.e02.e02talk.12", shop = "gedit.e02.e02talk.13" },
+    queens = { outside = "gedit.e03.e03talk.10", built = "gedit.e03.e03talk.11", storage = "gedit.e03.e03talk.12", shop = "gedit.e03.e03talk.13" },
+    muska = { outside = "gedit.e04.e04talk.10", built = "gedit.e04.e04talk.11", storage = "gedit.e04.e04talk.12", shop = "gedit.e04.e04talk.13" },
+    yellow_drops = { outside = "gedit.s13.s13talk.10", storage = "gedit.s13.s13talk.12", shop = "gedit.s13.s13talk.13" },
+    brownboo = { outside = "gedit.s04.s04talk.10", storage = "gedit.s04.s04talk.12", shop = "gedit.s04.s04talk.13" },
+  },
+  -- RS-74 / TownCharacter.cs:27 townDialogueIDs: [area] = { toan-side id key (near NPC), other id key }
+  first_hello = {
+    [0] = { main = "gedit.e01.e01talk.247", other = "gedit.e01.e01talk.21" },
+    [1] = { main = "gedit.e02.e02talk.167", other = "gedit.e02.e02talk.27" },
+    [2] = { main = "gedit.e03.e03talk.87", other = "gedit.e03.e03talk.27" },
+    [3] = { main = "gedit.e04.e04talk.27", other = "gedit.e04.e04talk.287" },
+    [14] = { main = "gedit.s04.s04talk.200", other = "gedit.s04.s04talk.10" },
+    [23] = { main = "gedit.s13.s13talk.240", other = "gedit.s13.s13talk.10" },
+    [38] = { main = "gedit.s28.s28talk.101", other = "gedit.s28.s28talk.100" },
+    [42] = { main = "gedit.s32.s32talk.12", other = "gedit.s32.s32talk.10" },
+  },
+  dungeon = {
+    no_monsters = "dun.message.ww_mes.dunmsd00.10",   -- RS-22 text, already the game's own message 10 (also Enhanced's popup slot #10)
+    last_enemy_name = "dun.message.ww_mes.dunmsd00.3319", -- RS-22 slot Enhanced overwrites; original text "HornHead"
+  },
+  talk_file = { [0]="gedit.e01.e01talk", [1]="gedit.e02.e02talk", [2]="gedit.e03.e03talk", [3]="gedit.e04.e04talk", [14]="gedit.s04.s04talk", [23]="gedit.s13.s13talk", [38]="gedit.s28.s28talk", [42]="gedit.s32.s32talk" },
 }
 
 end
@@ -2425,6 +2794,13 @@ E.data.weapon_balance = {
 
 E.data.weapon_balance_guard = { id = 259, name = "Baselard", char = "Toan", field = "endurance", width = "UShort", base_id = 258, op = "skip_if_equal", value = 30, src = "Weapons.cs:3313" }
 -- Guard: whole block runs only when endurance(Baselard) != 30; ids in ungaga/osmond loops: see weapon_balance rows.
+
+-- Retail hole[] arrays (DC_Web src/game/itemdata.cpp:1220): 271/272/274/284/287 are {2,1,0,0,0,0}, 357 is {2,1,1,0,0,0}.
+-- synth3 (Weapons.cs:3347,3350,3355,3369,3386: hole[2] = 1) / synth4 (Weapons.cs:3540: hole[3] = 1).
+E.data.weapon_holes = {
+  synth3 = {2, 1, 1, 0, 0, 0},
+  synth4 = {2, 1, 1, 1, 0, 0},
+}
 
 E.data.lamb_thresholds = {
   { name = "transform", address_const = "lambTransformThreshold", address = 0x202A1818, width = "Double", value = 0.5, src = "Weapons.cs:3351", decl_src = "Weapons.cs:66" },
@@ -2652,6 +3028,7 @@ do
 -- Shared pad reader: the PS2 button word Enhanced reads at Addresses.buttonInputs, built from input.state.
 -- Enhanced: CheatCodes.cs:13-35 (Button flags). Used by the cheat codes, soft reset, Escape/Repair Powder and RS-32.
 -- E.pad.mask() -> integer with the Button bits; E.pad.BTN names them. Cached per game tick.
+-- (E.pad.down(name) reads one button with a single call.)
 local BTN = {L2 = 1, R2 = 2, L1 = 4, R1 = 8, Triangle = 16, Circle = 32, Cross = 64, Square = 128, Select = 256,
              L3 = 512, R3 = 1024, Start = 2048, Up = 4096, Right = 8192, Down = 16384, Left = 32768}
 local KEY = {L2 = "Gamepad:L2", R2 = "Gamepad:R2", L1 = "Gamepad:leftshoulder", R1 = "Gamepad:rightshoulder",
@@ -2671,27 +3048,54 @@ function pad.bind()
   for _, n in ipairs(names) do E.call("input.bind", {id = "enh_pad_" .. n:lower(), keys = {KEY[n]}}) end
 end
 
+-- input.pad_get (engine): the game's own pad word after key mapping, keyboard included. Answers a number or a table with
+-- buttons / mask / word / value. Without it the word is built from gamepad bindings only (keyboard players get nothing).
+local function native_word()
+  if not E.has("input.pad_get") then return nil end
+  local r = E.call("input.pad_get", {})
+  if type(r) == "number" then return r end
+  if type(r) == "table" then
+    for _, k in ipairs({"buttons", "mask", "word", "value"}) do if type(r[k]) == "number" then return r[k] end end
+  end
+  return nil
+end
+
 function pad.mask()
-  pad.bind()
   if pad.cache_frame == E.frame then return pad.cache end
-  local m = 0
-  for _, n in ipairs(names) do
-    local r = E.call("input.state", {id = "enh_pad_" .. n:lower()})
-    if r and r.down then m = m | BTN[n] end
+  local m = native_word()
+  if m == nil then
+    pad.bind()
+    m = 0
+    for _, n in ipairs(names) do
+      local r = E.call("input.state", {id = "enh_pad_" .. n:lower()})
+      if r and r.down then m = m | BTN[n] end
+    end
   end
   pad.cache_frame, pad.cache = E.frame, m
   return m
 end
 
+-- Is this one button down (any combination)? One call, so per-tick polls read Square/Circle first and the whole word only when it is down.
+function pad.down(name)
+  if pad.cache_frame == E.frame then return pad.cache & BTN[name] ~= 0 end
+  if E.has("input.pad_get") then return pad.mask() & BTN[name] ~= 0 end
+  pad.bind()
+  local r = E.call("input.state", {id = "enh_pad_" .. name:lower()})
+  return r ~= nil and r.down == true
+end
+
 -- True while the party is on a floor and playing (not loading, not in a menu). Chronicle's world.get().walking.
 function pad.walking()
-  local w = E.call("world.get")
+  local w = E.world and E.world() or E.call("world.get")
   return w ~= nil and w.context == "dungeon" and w.walking == true
 end
--- True in a dungeon with a menu or pause up (Enhanced: Player.CheckDunIsPaused). walking == false is the closest read.
+-- True on the dungeon pause screen (Enhanced: Player.CheckDunIsPaused = gameTask GAME_TASK_PAUSE): world.get().paused.
+-- An engine without that field falls back to "a dungeon menu or pause is up" (walking == false), which also takes menus and loads.
 function pad.paused()
-  local w = E.call("world.get")
-  return w ~= nil and w.context == "dungeon" and w.walking == false
+  local w = E.world and E.world() or E.call("world.get")
+  if w == nil or w.context ~= "dungeon" then return false end
+  if w.paused ~= nil then return w.paused == true end
+  return w.walking == false
 end
 
 end
@@ -2699,7 +3103,7 @@ end
 do
 -- RS-13..18 Cheat codes: a 10-input buffer read while the dungeon is paused. RS-19 (debug menus) is not ported.
 -- Enhanced: CheatCodes.cs:36-185 (Monitor), 187-272 (the cheats). Poll every 50 ms (3 ticks).
--- Ops: input.bind/state (E.pad), world.get, combat.register_player_formula (God Mode), items.give, items.attachment_give (E5),
+-- Ops: input.pad_get or input.bind/state (E.pad), world.get (.paused), combat.register_player_formula (God Mode), items.give, items.attachment_give (E5),
 -- economy.get/add, dungeons.deepest_floor_set (E4). Debug menus (CheatCodes.cs:233-241, DebugOptions 275-300, the retail
 -- item/dungeon debug menus) are skipped: no op exists to open them; the two code sequences are not read.
 local P = E.pad
@@ -2716,14 +3120,15 @@ local CODES = {
 }
 E.cheat_codes = CODES
 
--- CheatCodes.cs:310-342 InitializeBD: the 32 bytes of the Broken Dagger attachment record.
-local BROKEN_DAGGER = {90, 0, 1, 0, 226, 54, 0, 0, 0, 3, 0, 3, 0, 3, 0, 3,
-                       99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}
-E.broken_dagger_bytes = BROKEN_DAGGER
+-- CheatCodes.cs:310-342 InitializeBD: the 32 bytes of the Broken Dagger attachment record, as E5's stats (ENGINE_OPS E5):
+-- bytes 9/11/13/15 = 3 are the four base stats, bytes 16..31 = 99 are the 16 slayer values, bytes 4..5 (226, 54) = 14050 the ABS.
+local BROKEN_DAGGER = {attack = 3, endurance = 3, speed = 3, magic = 3, abs = 14050,
+                       slayers = {99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}}
+E.broken_dagger_stats = BROKEN_DAGGER
 
 local P_ = E.data.popups
 
-E.feature("cheats_codes", {"input.state", "world.get"}, function()
+E.feature("cheats_codes", {"world.get"}, function()
   local inputs, previous, god = {}, 0, false
 
   local function add(m)                                        -- CheatCodes.cs:149-166 Add
@@ -2748,7 +3153,7 @@ E.feature("cheats_codes", {"input.state", "world.get"}, function()
   end
   local function broken_dagger()                                -- :203-208
     say(P_.cheat_broken_dagger)
-    if E.has("items.attachment_give") then E.call("items.attachment_give", {id = 90, bytes = BROKEN_DAGGER}) end
+    if E.has("items.attachment_give") then E.call("items.attachment_give", {id = 90, stats = BROKEN_DAGGER}) end
   end
   local function powerup_powders()                              -- :210-218
     say(P_.cheat_powerup_powders_10)
@@ -2773,7 +3178,7 @@ E.feature("cheats_codes", {"input.state", "world.get"}, function()
   end
 
   E.every(E.ms(50), function()
-    if not P.paused() then return end                           -- Player.CheckDunIsPaused()
+    if not P.paused() then return end                           -- Player.CheckDunIsPaused() = gameTask 155 (world.get().paused)
     local m = P.mask()
     if m ~= 0 and m ~= previous then add(m); previous = m end   -- previous only moves on a non-zero input (CheatCodes.cs:68-75)
     if matches(CODES.godmode) then toggle_god(); used() end
@@ -2798,6 +3203,7 @@ E.feature("soft_reset", {"game.return_to_title", "input.state"}, function()
   local waiting = false
   E.every(E.ms(50), function()
     if waiting then return end
+    if not E.pad.down("Start") then return end                  -- one read first
     if E.pad.mask() == ALL then
       waiting = true
       E.after(E.ms(2000), function()
@@ -2807,6 +3213,138 @@ E.feature("soft_reset", {"game.return_to_title", "input.state"}, function()
     end
   end)
 end)
+
+end
+-- ==== features/dungeon_00_floor.lua ====
+do
+-- RS-20 Floor tracking and the event/boss floor list. Publishes E.floor and E.on_floor for the other dungeon modules.
+-- Enhanced: Dungeon.cs:248-316 (floor change detection, per-floor reset), Dungeon.cs:451-482 (GetDungeonEventFloors).
+--
+-- E.floor = {dungeon, floor, back_floor, event_floor, in_dungeon}   (dungeon/floor are the game's native ids; floor 0-based)
+-- E.on_floor(fn): fn(E.floor, reason) with reason one of
+--   "new_floor"  a front floor was built (Enhanced: currentFloor ~= prevFloor, Dungeon.cs:288). The floor's back floor is built
+--                right after it (game.dungeon.generated{back_floor=true} arrives while the party is still on the front floor), so
+--                modules that treat the back floor (chests, clown) do so in this same pass.
+--   "back_floor" the party really went down to the back floor (world.get().back_floor became true; Dungeon.cs:1253)
+--   "front_floor" the party came back up from the back floor
+--   "resumed"    the party is on a floor again with no rebuild (game.dungeon.resumed)
+--   "left"       the party left the dungeon (Enhanced: prevFloor = 200, Dungeon.cs:340)
+-- E.floor_listeners is the plain list behind it. Handlers are registered at load time, so E.floor is already updated
+-- when any module's own game.dungeon.* handler runs.
+E.floor = E.floor or {dungeon = nil, floor = nil, back_floor = false, event_floor = false, in_dungeon = false}
+E.floor_listeners = E.floor_listeners or {}
+
+function E.on_floor(fn) table.insert(E.floor_listeners, fn) end
+
+function E.is_event_floor(dungeon, floor)
+  local list = E.data.dungeons.event_floors[dungeon]
+  if not list then return false end
+  for _, f in ipairs(list) do if f == floor then return true end end
+  return false
+end
+
+local function notify(reason)
+  for _, fn in ipairs(E.floor_listeners) do
+    local ok, err = pcall(fn, E.floor, reason)
+    if not ok then E.log("error", "floor listener (" .. reason .. "): " .. tostring(err)) end
+  end
+end
+
+-- The all-slot monster read (entities.query{all=true}): 15 slots, each with a state field (-1 = empty slot). Returns the list
+-- of non-empty slot records and a by-slot table, or nil when the engine cannot do it (the callers then do nothing, never guess).
+function E.monster_alive(m)
+  if m.state == -1 then return false end
+  if m.health and m.health.current ~= nil then return m.health.current > 0 end
+  return (m.state or 0) >= 1
+end
+function E.monsters_all()
+  local q = E.call("entities.query", {all = true})
+  if not q or type(q.entities) ~= "table" then return nil end
+  local list, by = {}, {}
+  for _, m in ipairs(q.entities) do
+    if m.state ~= -1 and m.slot and m.slot < 15 then list[#list + 1] = m; by[m.slot] = m end
+  end
+  return list, by
+end
+-- Live monsters left on the floor: world.get().monsters_left when the engine has it, else counted from the all-slot read; nil if unknown.
+function E.monsters_left()
+  local w = E.world and E.world() or E.call("world.get")
+  if w and type(w.monsters_left) == "number" then return w.monsters_left end
+  local list = E.monsters_all()
+  if not list then return nil end
+  local n = 0
+  for _, m in ipairs(list) do if E.monster_alive(m) then n = n + 1 end end
+  return n
+end
+
+local prebuilt = nil     -- {dungeon, floor} built in town by quick passage; the first "resumed" for it is the real new floor
+
+local function set(dungeon, floor, back, reason)
+  local f = E.floor
+  f.dungeon, f.floor, f.back_floor, f.in_dungeon = dungeon, floor, back and true or false, true
+  f.event_floor = E.is_event_floor(dungeon, floor)
+  notify(reason)
+end
+
+-- game.dungeon.generated{back_floor=true} fires at floor load, while the party is on the front floor: it does not mean the party is
+-- on the back floor, so it never changes E.floor (the back floor is processed in the new_floor pass).
+E.on("game.dungeon.generated", function(ev)
+  if ev.dungeon_id == nil or ev.back_floor then return end
+  if ev.prebuild then prebuilt = {ev.dungeon_id, ev.floor_id}; return end          -- built while the party is still in town
+  prebuilt = nil
+  set(ev.dungeon_id, ev.floor_id, false, "new_floor")
+end)
+E.on("game.dungeon.resumed", function(ev)
+  if ev.dungeon_id == nil then return end
+  local pre = prebuilt
+  prebuilt = nil
+  if pre and pre[1] == ev.dungeon_id and pre[2] == ev.floor_id then
+    set(ev.dungeon_id, ev.floor_id, false, "new_floor")                              -- a prebuilt first floor is a new floor
+  else
+    set(ev.dungeon_id, ev.floor_id, false, "resumed")
+  end
+end)
+
+-- Seed E.floor from world.get() when the party is on a floor that no event announced (resume, hot reload, mod switched on mid-floor).
+local function seed()
+  if E.floor.in_dungeon then return end
+  local w = E.world and E.world() or E.call("world.get")
+  if w and w.context == "dungeon" and w.dungeon_id ~= nil and w.floor_id ~= nil then
+    set(w.dungeon_id, w.floor_id, w.back_floor == true, "resumed")
+  end
+end
+
+E.on("game.scene.entered", function(ev)
+  if ev.scene_id == "dungeon" then
+    seed()
+  elseif E.floor.in_dungeon then
+    E.floor.in_dungeon = false
+    E.floor.dungeon, E.floor.floor, E.floor.back_floor, E.floor.event_floor = nil, nil, false, false
+    notify("left")
+  end
+end)
+
+E.feature("dungeon_floor", function()
+  E.after(1, seed)
+  -- The real entry to / exit from the back floor (GAME_TASK_URA_SWAP) is only visible in world.get().back_floor.
+  E.every(E.ms(250), function()
+    if not E.floor.in_dungeon then return end
+    local w = E.world and E.world() or E.call("world.get")
+    if not w or w.context ~= "dungeon" or w.back_floor == nil then return end
+    local back = w.back_floor == true
+    if back ~= E.floor.back_floor then
+      E.floor.back_floor = back
+      notify(back and "back_floor" or "front_floor")
+    end
+  end)
+end)
+
+-- Leave the dungeon now: GAME_TASK_ESCAPE_INIT (Dungeon.cs:1060 debug command 170), the game picks the town itself. dungeons.leave is
+-- required (world.transition cannot reach the Shipwreck, Sun & Moon, Moon Sea, Gallery or Demon Shaft towns). True only if it worked.
+function E.leave_dungeon()
+  if not E.has("dungeons.leave") then return false end
+  return E.call("dungeons.leave", {}) ~= nil
+end
 
 end
 -- ==== features/dungeon_challenges.lua ====
@@ -2820,7 +3358,8 @@ do
 --   samba_progress (1 = the challenge is on offer), samba_done (1 = done)
 --   mayor_sub (1 = challenge on offer, 2 = done), mayor_floor (the floor is mayor_floor - 1), mayor_ally (character id 0-5)
 -- Ops: game.enemy_defeated (event), entities.query, player.get / player.state, dungeons.fountain_heal_set (E16), world.get.
--- Deviations: "animation id 26/27" (throwing) is read as player.state().action_no. Deaths are counted from game.enemy_defeated
+-- "Animation id 26/27" (throwing, byte 0x21DC4484 = main_motion) is player.state().motion. Slots 0..7 are read with the all-slot query.
+-- Deviations: Deaths are counted from game.enemy_defeated
 -- (native_model_id) instead of scanning hp words; empty slots do not count as kills at floor start.
 local QUESTS = {
   {npc = "macho", name = "quest_macho_done"}, {npc = "gob", name = "quest_gob_done"},
@@ -2872,15 +3411,15 @@ E.feature("challenges", {"entities.query", "player.state"}, function()
     if E.has("dungeons.fountain_heal_set") then E.call("dungeons.fountain_heal_set", {enabled = on}) end
   end
 
-  local function all_dead()                                       -- slots 0..7 all dead (enemieskilled == 8)
-    local q = E.call("entities.query", {type = "monster"})
-    if not q then return false end
-    for _, m in ipairs(q.entities or {}) do if m.slot and m.slot < 8 and (m.health == nil or m.health.current > 0) then return false end end
+  local function all_dead()                                       -- slots 0..7 all dead (enemieskilled == 8); empty slots count as dead
+    local list = E.monsters_all()
+    if not list then return false end                             -- no all-slot read: never complete on a guess
+    for _, m in ipairs(list) do if m.slot < 8 and E.monster_alive(m) then return false end end
     return true
   end
   local function throwing()
     local st = E.call("player.state")
-    return st and st.active and THROW[st.action_no] or false
+    return st and st.active and THROW[st.motion] or false
   end
 
   E.on_floor(function(f, reason)
@@ -2913,9 +3452,7 @@ E.feature("challenges", {"entities.query", "player.state"}, function()
           samba.active = true
         elseif toan then
           popup("samba_quest_not_started"); samba.active = false
-        elseif not toan then
-          popup("samba_quest_not_started"); samba.active = false
-        end
+        end                                                       -- any other character: no message (Dungeon.cs:928-944)
         samba.checked = true
       end
       if samba.active then
@@ -2961,14 +3498,14 @@ end
 do
 -- RS-21 Champion (mini boss). Enhanced: MiniBoss.cs (all), Dungeon.cs:277-640 (CheckSpawns, DoMinibossSpawn, MiniBossMessage),
 -- Dungeon.cs:1243-1257 (CheckMiniBossStamina). Numbers in E.data.champion.
--- Ops: entities.query, entities.set_stats (hp, max_hp, reward_exp, reward_money, drop_item; E11: item_resist, gold_drop_chance,
+-- Ops: entities.query{all=true} (all 15 slots), entities.set_stats (hp, max_hp, reward_exp, reward_money, drop_item; E11: item_resist, gold_drop_chance,
 -- anger_frames, sent in a second call so an engine without E11 still gets the stat changes), entities.scale_set, world.get.
 -- State: E.champion = {rolled, entity, slot, id}.
 --
--- Upstream defect fixed (D4): see KEY_REROLL_BUG below.
--- random one of the 15 slots, possibly the champion itself (then the champion's own item overwrites it, the key is lost),
--- an empty slot or a flying enemy. Set KEY_REROLL_BUG = false to move the key to a live non-flying enemy that is not the champion.
-local KEY_REROLL_BUG = false -- D4: upstream slip loses the gate key (soft lock); fixed
+-- Upstream defect fixed (D4): when the champion holds a gate key, upstream moves the key to a random one of the 15 slots, possibly the
+-- champion itself (the champion's own drop then overwrites it and the key is lost), an empty slot or a flying enemy. Here the key goes to
+-- a live, non-flying enemy that is not the champion and does not already hold a key (Wise Owl has three holders), and the champion is
+-- skipped if that move fails or no such enemy exists. Enemies are read with the all-slot query (dormant monsters included).
 local C = E.data.champion
 E.champion = E.champion or {rolled = false}
 E.enemy_scales = E.enemy_scales or {}      -- handle -> size set by a mod (Tall Hammer never shrinks the champion's 1.5)
@@ -3011,20 +3548,14 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
   local pending = nil          -- {dungeon, floor, tries, entity, id, ...}
   local warned_e11 = false
 
-  -- The 15 enemy slots as Enhanced sees them: slot -> monster record, ids by slot.
+  -- The 15 enemy slots as Enhanced sees them: slot -> monster record (dormant ones included), and the count of normal enemies.
   local function slots()
-    local q = E.call("entities.query", {type = "monster"})
-    local by = {}
+    local list, by = E.monsters_all()
     local n_normal = 0
-    if q then
-      for _, m in ipairs(q.entities or {}) do
-        if m.slot and m.slot < 15 then
-          by[m.slot] = m
-          if in_set(C.normal_enemy_ids, m.native_model_id) then n_normal = n_normal + 1 end
-        end
-      end
+    for _, m in ipairs(list or {}) do
+      if in_set(C.normal_enemy_ids, m.native_model_id) then n_normal = n_normal + 1 end
     end
-    return by, n_normal, q ~= nil
+    return by or {}, n_normal, list ~= nil
   end
 
   local function apply(m, dungeon, floor, item)
@@ -3060,17 +3591,13 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
     local key = m.definition and m.definition.drop_item
     if key and is_key(dungeon, key) then                                               -- MiniBoss.cs:70-90
       local target
-      if KEY_REROLL_BUG then
-        target = E.rng.next(15)
-      else
-        for _ = 1, 1000 do
-          local t = E.rng.next(15)
-          local mt = by[t]
-          if t ~= n and mt and not in_set(C.flying_enemy_ids, mt.native_model_id) then target = t; break end
-        end
+      for _ = 1, 1000 do
+        local t = E.rng.next(15)
+        local mt = by[t]
+        if t ~= n and mt and E.monster_alive(mt) and mt.native_model_id and not in_set(C.flying_enemy_ids, mt.native_model_id)
+           and not (mt.definition and is_key(dungeon, mt.definition.drop_item)) then target = mt; break end
       end
-      local tm = target and by[target]
-      if tm and tm ~= m then E.call("entities.set_stats", {entity = tm.entity_id, drop_item = key}) end
+      if not target or not E.call("entities.set_stats", {entity = target.entity_id, drop_item = key}) then return nil end   -- key not moved: no champion
     end
     local item = roll_item(dungeon, floor)
     if not apply(m, dungeon, floor, item) then return nil, true end
@@ -3108,10 +3635,11 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
   end
 
   E.on_floor(function(f, reason)
-    if reason == "back_floor" then
+    if reason == "back_floor" then                             -- the party really went down (world.get().back_floor)
       E.champion.rolled = false                                -- CheckMiniBossStamina: back floor clears the roll (Dungeon.cs:1253)
     elseif reason == "new_floor" then
       E.champion.rolled, E.champion.entity = false, nil
+      for k in pairs(E.enemy_scales) do E.enemy_scales[k] = nil end
       if pending then E.cancel(pending.timer) end
       pending = nil
       if not f.event_floor then
@@ -3119,6 +3647,7 @@ E.feature("champion", {"entities.query", "entities.set_stats", "entities.scale_s
         pending.timer = E.every(E.ms(100), attempt)
       end
     elseif reason == "left" then
+      for k in pairs(E.enemy_scales) do E.enemy_scales[k] = nil end
       if pending then E.cancel(pending.timer) end
       pending = nil
     end
@@ -3132,7 +3661,11 @@ do
 -- Enhanced: CustomChests.cs (all). Tables in E.data.chest_items / chest_weapons / backfloor_items / clown / chest_rules / quest_chest_items.
 -- Ops: dungeons.chests_get (read), dungeons.chests_set + dungeons.clown_rewards_set (E13), items.owned, items.storage (E23, optional),
 -- player.tuning_set (map/monster reveal).
+--   dungeons.chests_get{back_floor=bool} lists the used, non-mimic boxes with their real slot number in .chest (holes are normal);
+--   everything below indexes by that slot number (0-based), never by list position.
 --   dungeons.chests_set{back_floor, chests = {{index = chest number, item, large, trap}}}   large = weapon (big) chest, trap 0..5 on those
+--   Front and back floor are done in one pass on the new floor: game.dungeon.generated{back_floor=true} arrives at floor load, while
+--   the party is still on the front floor, so the back floor's chests are read with chests_get{back_floor=true}.
 --   dungeons.clown_rewards_set{big = {id}, small = {id}}   one id: Enhanced writes the rolled item into every reward slot
 -- Chronicle 2: E.chronicle2_owned() (set by the weapons module); absent means false.
 -- Deviations: chests_get leaves mimics out, so the mimic skip (CC:436-438, id <= 40) is a safety check only. The clown is rolled when a floor is
@@ -3190,7 +3723,7 @@ end
 -- RS-25 and RS-23/24/27 --------------------------------------------------------------------------------------------------
 E.feature("map_crystal", {"player.tuning_set", "items.owned"}, function()
   E.on_floor(function(f, reason)
-    if reason == "left" or reason == "resumed" then return end
+    if reason == "left" or reason == "resumed" or reason == "front_floor" then return end
     -- CC:376-377, 567-576: owning the Map / Magical Crystal (bag) switches them on for the floor.
     E.tuning_merge({map_reveal = owned_count(233) > 0, monster_reveal = owned_count(234) > 0})
   end)
@@ -3199,7 +3732,7 @@ end)
 E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "items.owned"}, function()
   local pending
 
-  local function front(f, list, c2)
+  local function front(f, by_slot, c2)
     local d, floor = f.dungeon, f.floor
     local items = copy(D.chest_items[half_table(R.item_table_by_dungeon, d, floor)])
     local weapons = D.chest_weapons[half_table(R.weapon_table_by_dungeon, d, floor)]
@@ -3216,13 +3749,13 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
     local big = R.big_chest_base + R.big_chest_per_dungeon * d                   -- CC:364-366
     if c2 then big = 2 * big - 1000 end                                          -- CC:368-372
     local has_map, has_mc = owned_count(233) > 0, owned_count(234) > 0           -- CC:376-377 (bag only)
-    local first_is_map = list[1] and list[1].item_id == 233                      -- CC:381 firstChestItem == 233
+    local first_is_map = by_slot[0] ~= nil and by_slot[0].item_id == 233         -- CC:381 firstChestItem == 233 (slot 0)
     local owns = has_map or has_mc
     local start
     if first_is_map then start = owns and 0 or 2 else start = owns and 1 or 3 end   -- offsets 0x00/0x80/0x40/0xC0 (CC:384-403)
     local out = {}
     for i = 0, 7 do
-      local chest = list[start + i + 1]
+      local chest = by_slot[start + i]                                          -- window slots start .. start+7
       local spawn = true
       if i <= 1 and owns then spawn = (i == 0 and has_map) or (i == 1 and has_mc) end   -- CC:410-430
       if chest and spawn and chest.item_id > R.mimic_id_skip.value then
@@ -3240,7 +3773,7 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
     return out
   end
 
-  local function back(f, list)
+  local function back(f, by_slot)
     local d, floor = f.dungeon, f.floor
     local weapons = D.chest_weapons[half_table(R.weapon_table_by_dungeon, d, floor)]
     local c2 = chronicle2()
@@ -3248,9 +3781,9 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
     if c2 then big = 2 * big - 1000 end
     local spawned = false                                                         -- itemQuestSpawned = false (CC:497)
     local out = {}
-    for i = 1, 7 do
+    for i = 0, 6 do
       local size = E.rng.next(R.chest_size_roll_range)                            -- rolled before the mimic check (CC:499-501)
-      local chest = list[i]
+      local chest = by_slot[i]
       if chest and chest.item_id > R.mimic_id_skip.value then
         if size < big then
           local v = pick(D.backfloor_items)
@@ -3267,26 +3800,53 @@ E.feature("chest_randomizer", {"dungeons.chests_get", "dungeons.chests_set", "it
     return out
   end
 
+  local function slots_of(g)
+    local by, any = {}, false
+    for _, c in ipairs(g.chests or {}) do if c.chest ~= nil then by[c.chest] = c; any = true end end
+    return by, any
+  end
+
   local function try()
     local p = pending
     if not p then return end
     p.tries = p.tries + 1
-    local g = E.call("dungeons.chests_get")
-    if not g or not g.chests or #g.chests == 0 then
-      if p.tries >= 100 then E.cancel(p.timer); pending = nil end
-      return
+    local c2 = chronicle2()
+    if not p.front_done then
+      local g = E.call("dungeons.chests_get")
+      if g and g.back_floor ~= true then
+        local by, any = slots_of(g)
+        if any then
+          p.front_done = true
+          local chests = front(p.f, by, c2)
+          if #chests > 0 then E.call("dungeons.chests_set", {back_floor = false, chests = chests}) end
+        end
+      end
     end
-    E.cancel(p.timer); pending = nil
-    table.sort(g.chests, function(a, b) return a.chest < b.chest end)
-    local chests = p.back and back(p.f, g.chests) or front(p.f, g.chests, chronicle2())
-    if #chests > 0 then E.call("dungeons.chests_set", {back_floor = p.back, chests = chests}) end
+    if p.front_done and not p.back_done then                                      -- the back floor is built right after the front one
+      p.back_tries = p.back_tries + 1
+      local g = E.call("dungeons.chests_get", {back_floor = true})
+      local by, any = {}, false
+      if g and g.back_floor == true then by, any = slots_of(g) end
+      if any then
+        p.back_done = true
+        local chests = back(p.f, by)
+        if #chests > 0 then E.call("dungeons.chests_set", {back_floor = true, chests = chests}) end
+      end
+    end
+    if (p.front_done and (p.back_done or p.back_tries >= 100)) or (not p.front_done and p.tries >= 100) then
+      E.cancel(p.timer); pending = nil
+    end
   end
 
   E.on_floor(function(f, reason)
-    if reason ~= "new_floor" and reason ~= "back_floor" then return end
+    if reason == "left" or reason == "resumed" then
+      if pending then E.cancel(pending.timer); pending = nil end
+      return
+    end
+    if reason ~= "new_floor" then return end
     if pending then E.cancel(pending.timer); pending = nil end
     if f.event_floor then return end                                              -- only floors that start CheckSpawns (Dungeon.cs:301)
-    pending = {f = {dungeon = f.dungeon, floor = f.floor}, back = reason == "back_floor", tries = 0}
+    pending = {f = {dungeon = f.dungeon, floor = f.floor}, tries = 0, back_tries = 0}
     pending.timer = E.every(E.ms(100), try)
     try()
   end)
@@ -3312,7 +3872,7 @@ E.feature("clown_rewards", {"dungeons.clown_rewards_set"}, function()
     E.last_clown = {big = big, small = small}
   end
   E.on_floor(function(f, reason)
-    if (reason == "new_floor" or reason == "back_floor") and not f.event_floor then roll(f) end
+    if reason == "new_floor" and not f.event_floor then roll(f) end
   end)
   E.on("game.dungeon.clown", function() if E.floor.in_dungeon and not E.floor.event_floor then roll(E.floor) end end)
 end)
@@ -3329,12 +3889,13 @@ do
 local CLEAR_TEXT = "There is no sign of monsters\non this floor. You can use your\nescape skill.\n^B\"Leave Dungeon\" available!^W"
 E.floor_clear_text = CLEAR_TEXT
 
+-- "No enemy alive" needs all 15 slots, dormant ones included (entities.query{all=true} or world.get().monsters_left): the plain query
+-- lists only the 4 nearest awake monsters. Without that read the message is not shown.
 E.feature("floor_clear_message", {"entities.query"}, function()
   local shown = false
   local function check()
     if shown or not E.floor.in_dungeon then return end
-    local q = E.call("entities.query", {type = "monster"})
-    if q and (q.count or #(q.entities or {})) == 0 then
+    if E.monsters_left() == 0 then
       shown = true
       E.popup(CLEAR_TEXT, 4000)                                 -- Dungeon.cs:279 (ms 4000)
     end
@@ -3344,7 +3905,7 @@ E.feature("floor_clear_message", {"entities.query"}, function()
       shown = false                                             -- hasClearMessageShown = false (Dungeon.cs:296)
       E.after(E.ms(1000), check)                                -- floors with no enemies: at once (quirk)
     elseif reason == "back_floor" then
-      E.after(E.ms(1000), check)
+      E.after(E.ms(1000), check)                                -- the party went down: the back floor's monsters
     end
   end)
   E.on("game.enemy_defeated", function() check() end)
@@ -3357,12 +3918,16 @@ E.feature("floor_select_leave", {"dungeons.selection", "input.state"}, function(
   E.every(1, function()
     local s = E.call("dungeons.selection")
     if not s then circle_down = false; return end
+    if not E.pad.down("Circle") then                             -- one read first: Circle up is the common case
+      if circle_down then circle_down = false; E.leave_dungeon() end
+      return
+    end
     local m = E.pad.mask()
     if not circle_down then
       if m == E.pad.BTN.Circle then circle_down = true end       -- buttonInputs == Circle exactly
     elseif m ~= E.pad.BTN.Circle then
       circle_down = false
-      E.leave_dungeon(s.dungeon_id)
+      E.leave_dungeon()
     end
   end)
 end)
@@ -3376,6 +3941,8 @@ do
 --   fog_gate_frames = 50, fog_gate_step = 30   Enhanced: Dungeon.cs:723-761 FixUngagaDoors (floats 150 -> 50, bytes 30), dungeons 3, 4, 5
 --   ungaga_throw_rate = 44                      Enhanced: Dungeon.cs:776-822 CheckUngagaSwap and PNACH 251-252 (cfg text "22" -> "44")
 --   funds_circle_multiplier = 1.5               Enhanced: PNACH 272-273 (2.2 -> 1.5)
+--   trap_money_multiplier = 0.5                 RS-81: the trap circle's Run_TrapCircle 1.2f -> 0.5f (gain = money*0.5 + 10)
+--   town_bgm_start_hour = 9.0, fishing_bite_radius = 2.0   RS-85 (TQ-24/RS-78 town clock, fishing bite distance)
 E.constants = E.constants or {}
 function E.set_constants(tbl)
   for k, v in pairs(tbl) do E.constants[k] = v end
@@ -3384,102 +3951,31 @@ end
 
 E.feature("game_constants", {"game.constants_set"}, function()
   local function apply()
-    E.set_constants({fog_gate_frames = 50, fog_gate_step = 30, ungaga_throw_rate = 44, funds_circle_multiplier = 1.5})
+    E.set_constants({fog_gate_frames = 50, fog_gate_step = 30, ungaga_throw_rate = 44, funds_circle_multiplier = 1.5,
+                    trap_money_multiplier = 0.5, town_bgm_start_hour = 9.0, fishing_bite_radius = 2.0})
   end
   apply()
   E.on("game.scene.entered", function(ev) if ev.scene_id == "dungeon" then apply() end end)   -- FixUngagaDoors runs per floor
 end)
 
 end
--- ==== features/dungeon_floor.lua ====
-do
--- RS-20 Floor tracking and the event/boss floor list. Publishes E.floor and E.on_floor for the other dungeon modules.
--- Enhanced: Dungeon.cs:248-316 (floor change detection, per-floor reset), Dungeon.cs:451-482 (GetDungeonEventFloors).
---
--- E.floor = {dungeon, floor, back_floor, event_floor, in_dungeon}   (dungeon/floor are the game's native ids; floor 0-based)
--- E.on_floor(fn): fn(E.floor, reason) with reason one of
---   "new_floor"  a front floor was built (Enhanced: currentFloor ~= prevFloor, Dungeon.cs:288)
---   "back_floor" the floor's back floor was built (Enhanced does not treat it as a new floor, Dungeon.cs:1253)
---   "resumed"    the party is on a floor again with no rebuild (game.dungeon.resumed)
---   "left"       the party left the dungeon (Enhanced: prevFloor = 200, Dungeon.cs:340)
--- E.floor_listeners is the plain list behind it. Handlers are registered at load time, so E.floor is already updated
--- when any module's own game.dungeon.* handler runs.
-E.floor = E.floor or {dungeon = nil, floor = nil, back_floor = false, event_floor = false, in_dungeon = false}
-E.floor_listeners = E.floor_listeners or {}
-
-function E.on_floor(fn) table.insert(E.floor_listeners, fn) end
-
-function E.is_event_floor(dungeon, floor)
-  local list = E.data.dungeons.event_floors[dungeon]
-  if not list then return false end
-  for _, f in ipairs(list) do if f == floor then return true end end
-  return false
-end
-
-local function notify(reason)
-  for _, fn in ipairs(E.floor_listeners) do
-    local ok, err = pcall(fn, E.floor, reason)
-    if not ok then E.log("error", "floor listener (" .. reason .. "): " .. tostring(err)) end
-  end
-end
-
-local function set(dungeon, floor, back, reason)
-  local f = E.floor
-  f.dungeon, f.floor, f.back_floor, f.in_dungeon = dungeon, floor, back and true or false, true
-  f.event_floor = E.is_event_floor(dungeon, floor)
-  notify(reason)
-end
-
-E.on("game.dungeon.generated", function(ev)
-  if ev.prebuild or ev.dungeon_id == nil then return end   -- built while the party is still in town
-  set(ev.dungeon_id, ev.floor_id, ev.back_floor, ev.back_floor and "back_floor" or "new_floor")
-end)
-E.on("game.dungeon.resumed", function(ev)
-  if ev.dungeon_id == nil then return end
-  set(ev.dungeon_id, ev.floor_id, false, "resumed")
-end)
-E.on("game.scene.entered", function(ev)
-  if ev.scene_id ~= "dungeon" and E.floor.in_dungeon then
-    E.floor.in_dungeon = false
-    E.floor.dungeon, E.floor.floor, E.floor.back_floor, E.floor.event_floor = nil, nil, false, false
-    notify("left")
-  end
-end)
-
--- Leave the dungeon now: the game's debug command 170 in Enhanced (Dungeon.cs:1060, CheatCodes.cs:139).
--- dungeons.leave (E3b) if the engine has it, else world.transition to the dungeon's town.
-local TOWN = {[0] = "norune-village", [1] = "matataki-village", [2] = "queens", [3] = "muska-lacka",
-              [4] = "yellow-drops", [5] = "yellow-drops", [6] = "yellow-drops"}   -- 4-6 are assumed, check in game
-function E.leave_dungeon(dungeon)
-  if E.has("dungeons.leave") then
-    local ok = E.call("dungeons.leave", {})
-    if ok then return true end
-  end
-  local d = dungeon or E.floor.dungeon
-  local town = TOWN[d] or "norune-village"
-  local r = E.call("world.transition", {id = "chronicle:location:" .. town})
-  return r ~= nil
-end
-
-E.feature("dungeon_floor", function() end)
-
-end
 -- ==== features/dungeon_items.lua ====
 do
 -- RS-33/34/35 Escape Powder and Repair Powder as active items, and the item flags that allow it.
 -- Enhanced: Dungeon.cs:1073-1186 CheckActiveItems, 1188-1241 CheckDungeonLeaving / CheckEscapePowders; TownCharacter.cs:112-126.
--- Ops: items.definition_set (E15, flags applied at start and after each save load), items.quick_slots, items.remove,
--- player.get / player.state, weapons.durability_set, world.get, input.state (E.pad), dungeons.leave or world.transition.
+-- Ops: items.definition_set (E15, flags applied at start and after each save load), items.quick_slots (needs .selected), items.remove
+-- (from the selected quick slot), player.get / player.state (.motion), weapons.durability_set, world.get, E.pad, dungeons.leave (required).
 --
--- Square pressed alone, in a dungeon, with the selected active slot (quick_slots entry with .selected, else the first slot that
--- holds the powder), and the player idle/walking/running (action_no 0, 1, 2 or 18; Dungeon.cs:1085) ...
+-- Square pressed alone, in a dungeon, with the powder in the SELECTED active slot (quick_slots entry with .selected; no fallback to
+-- another slot), and the player idle/walking/running (motion 0, 1, 2 or 18; Dungeon.cs:1085) ...
 --   Escape Powder (175): first press shows the prompt and opens a confirm window: Square is taken again from 500 ms after the first
 --     press (spam guard) until 3000 ms after it (DunEscapeConfirmTimer). Square must be released between the two presses
---     (squareActive stays set while it is held).
+--     (squareActive stays set while it is held). The powder is used up only after the leave was accepted.
 --   Repair Powder (177): restores the equipped weapon to full durability if it is below the maximum (not used up otherwise).
 -- Not ported: the "not facing a door" test (0x21D5676D / 0x21D56770), no op for it.
+-- The menu Escape Powder (RS-35, CheckDungeonLeaving) is not handled here: see plan/GAPS.md.
 local ESCAPE, REVIVAL, REPAIR, AUTO_REPAIR = 175, 176, 177, 183
-local IDLE_ACTIONS = {[0] = true, [1] = true, [2] = true, [18] = true}
+local IDLE_MOTIONS = {[0] = true, [1] = true, [2] = true, [18] = true}   -- player.state().motion (btactstatus main_motion)
 
 -- TownCharacter.cs:112-126. Items 233/234 (map, crystal) sort 8; 241/243 (lamp, shell ring) become discardable.
 E.item_definitions = {
@@ -3496,32 +3992,36 @@ E.item_definitions = {
 E.feature("item_flags", {"items.definition_set"}, function()
   local function apply() for _, d in ipairs(E.item_definitions) do E.call("items.definition_set", d) end end
   apply()
-  E.on("game.save.loaded", apply)
+  if E.on_state_loaded then E.on_state_loaded(apply) else E.on("game.save.loaded", apply) end
 end)
 
-E.feature("active_powders", {"items.quick_slots", "input.state", "player.state"}, function()
+E.feature("active_powders", {"items.quick_slots", "player.state"}, function()
   local square_active = false
   local confirm, spam_ok = false, false
-  local used_active_escape = false
 
+  -- The selected active slot, if it holds this powder.
   local function slot_of(item)
     local q = E.call("items.quick_slots")
     if not q then return nil end
-    local first
     for _, s in ipairs(q) do
       if s.selected then return (s.item_no == item and (s.count or 0) > 0) and s or nil end
-      if not first and s.item_no == item and (s.count or 0) > 0 then first = s end
     end
-    return first
+    return nil
   end
 
-  local function use_one(item) E.call("items.remove", {id = item, count = 1}) end
+  -- One powder from the selected quick slot (Dungeon.cs:1106-1112, 1161-1168); a plain remove if the engine cannot address the slot.
+  local function use_one(item, slot)
+    if E.call("items.remove", {id = item, count = 1, quick_slot = slot.slot}) then return end
+    E.call("items.remove", {id = item, count = 1})
+  end
 
   local function tick()
-    if not E.floor.in_dungeon or not E.pad.walking() then return end
-    if E.pad.mask() ~= E.pad.BTN.Square then square_active = false; return end   -- buttonInputs == Square (Dungeon.cs:1075)
+    if not E.floor.in_dungeon then return end
+    if not E.pad.down("Square") then square_active = false; return end             -- one read first
+    if not E.pad.walking() then return end
+    if E.pad.mask() ~= E.pad.BTN.Square then square_active = false; return end      -- buttonInputs == Square (Dungeon.cs:1075)
     local st = E.call("player.state")
-    if not (st and st.active and IDLE_ACTIONS[st.action_no]) then return end
+    if not (st and st.active and IDLE_MOTIONS[st.motion]) then return end
     local esc, rep = slot_of(ESCAPE), slot_of(REPAIR)
     if esc then
       if not square_active then
@@ -3534,9 +4034,7 @@ E.feature("active_powders", {"items.quick_slots", "input.state", "player.state"}
           E.after(E.ms(3000), function() confirm = false end)
         elseif spam_ok then
           square_active = true
-          used_active_escape = true
-          use_one(ESCAPE)
-          E.leave_dungeon()
+          if E.leave_dungeon() then use_one(ESCAPE, esc) end                         -- the powder goes only when the leave worked
         end
       end
     elseif rep then
@@ -3547,7 +4045,7 @@ E.feature("active_powders", {"items.quick_slots", "input.state", "player.state"}
           E.call("weapons.durability_set", {id = w.item_no, durability = w.durability_max, character = pl.character, slot = w.slot})
           local p = E.data.popups.repair_powder_used
           E.popup(p.text, p.ms)
-          use_one(REPAIR)
+          use_one(REPAIR, rep)
           square_active = true
         end
       end
@@ -3555,28 +4053,6 @@ E.feature("active_powders", {"items.quick_slots", "input.state", "player.state"}
   end
 
   E.every(1, tick)
-  E.on_floor(function(f, reason)
-    if reason == "new_floor" then used_active_escape = false end     -- Dungeon.cs:293
-  end)
-
-  -- RS-35: the game's own Leave Dungeon (menu Escape Powder) also uses up one Escape Powder from the active slots when the
-  -- bag holds none. Needs an event for a native Escape use: game.item_used {item_no = 175} (extended to native uses) or
-  -- game.dungeon.left_by_escape. Enhanced: CheckDungeonLeaving, Dungeon.cs:1188-1241 (command 171).
-  local function menu_escape()
-    if used_active_escape then return end
-    local q = E.call("items.quick_slots")
-    local bag_has = false
-    local o = E.call("items.owned")
-    -- The bag count excludes the active slots.
-    local active = 0
-    for _, s in ipairs(q or {}) do if s.item_no == ESCAPE then active = active + (s.count or 0) end end
-    for _, it in ipairs(o and o.items or {}) do if it.item_no == ESCAPE then bag_has = (it.count - active) > 0 end end
-    if not bag_has and active > 0 then use_one(ESCAPE) end         -- first active slot first (0x21CDD8AE, B0, B2)
-  end
-  E.on("game.item_used", function(ev)
-    if ev.item_no == ESCAPE and ev.native then menu_escape() end
-  end)
-  E.on("game.dungeon.left_by_escape", function() menu_escape() end)
 end)
 
 end
@@ -3588,9 +4064,11 @@ do
 --   no_battle_music  RS-08  Enhanced: PNACH 305-308 (battle BGM switch off)             audio.se_mute_set group "battle_bgm" (E2)
 --   no_attack_voices RS-09  Enhanced: ModWindow.cs:30-31, 359-374 (14 SE ids)           audio.se_mute_set ids (E2)
 --   mute_music       RS-10  Enhanced: ModWindow.cs:348-357, 539-557 (also forces no_battle_music)  audio.bgm_stop
--- Contract used for E2: se_mute_set{ids = {...}, groups = {...}} replaces this mod's whole mute set; se_mute_clear{} removes it.
--- Groups: "low_weapon_hp_beep", "battle_bgm". "Mute all music" calls audio.bgm_stop now and after every area change
--- ("only updates after changing area", as in Enhanced).
+-- Contract used for E2 (ENGINE_OPS.md E2): se_mute_set{ids = {...}, groups = {...}} replaces this mod's whole mute set (either key
+-- optional); se_mute_clear{} removes it. Groups: "low_weapon_hp_beep", "battle_bgm".
+-- "Mute all music" only takes effect from the next area, as in Enhanced ("only updates after changing area": it zeroes the format string
+-- the next area's music is loaded with, it never stops the current track): audio.bgm_stop runs on each scene / location change, not
+-- when the option is switched.
 local VOICES = {68, 69, 70, 71, 83, 84, 98, 99, 113, 115, 128, 129, 130, 156}     -- ModWindow.cs:30-31 original values
 E.attack_voice_ids = VOICES
 
@@ -3616,7 +4094,6 @@ E.feature("options", function()
         E.call("audio.se_mute_set", a)
       end
     end
-    if opt("mute_music") and E.has("audio.bgm_stop") then E.call("audio.bgm_stop") end
   end
 
   apply()
@@ -3635,7 +4112,8 @@ do
 -- Engine ops used (ENGINE_OPS.md): E20 characters.talk_override {area,npc,text}, characters.talk_option_add {area,label},
 -- events game.npc.talk {area,npc,talker} and game.npc.option {area,npc,option}; E21 game.fish.caught {fish_id,size,area},
 -- fishing.points_add {amount}, fishing.weights_set {multiplier,except}, fishing.visible_set {area,visible};
--- E22 player.caps_set; E23 items.storage.
+-- E22 player.caps_set; E23 items.storage {items, attachments}; items.attachments_bag (E5);
+-- items.owned first_slot; dungeons.limit_zone_set; fishing.points_multiplier_set.
 -- The talk event's `npc` is the game's NPC id as the C# uses it: the 16-bit character id in the four Georama towns and Sun & Moon,
 -- the byte id in Brownboo (area 14) and Yellow Drops (area 23); `talker` is the walking character id ("toan" or nil = Toan).
 
@@ -3652,7 +4130,26 @@ function Q.fmt(template, vars)
   end))
 end
 
-function Q.get(name) return E.flag(name, 0) or 0 end
+-- Flags are numbers; another module may store a boolean (town_credits.lua stores game_cleared as true), so map true/false to 1/0.
+function Q.get(name)
+  local v = E.flag(name, 0)
+  if v == true then return 1 elseif v == false or v == nil then return 0 end
+  return v
+end
+
+-- Run fn when the saved state has been loaded (first non-title scene and every save load). Uses E.on_state_loaded from core.lua;
+-- falls back to the game.save.loaded event on a core without it.
+function Q.on_state_loaded(fn)
+  if E.on_state_loaded then E.on_state_loaded(fn) else E.on("game.save.loaded", fn) end
+end
+
+-- Log a warning once per key (optional engine ops that are missing, shapes the engine does not report).
+local logged = {}
+function Q.log_once(key, text)
+  if logged[key] then return end
+  logged[key] = true
+  E.log("warn", text)
+end
 function Q.set(name, v) E.set_flag(name, v) end
 
 -- An item or weapon number from a number, a {item_no|id|native_item_no} table or "chronicle:item:N" / "chronicle:weapon:N".
@@ -3666,7 +4163,21 @@ function Q.idnum(v)
   return nil
 end
 
+-- Item number -> first bag slot (index into item_pack.item[], 0-based) from items.owned entries' first_slot. Returns the table,
+-- or nil when the engine does not report first_slot.
+function Q.first_slots()
+  local r = E.call("items.owned")
+  if type(r) ~= "table" then return nil end
+  local out, any = {}, false
+  for _, it in ipairs(r.items or {}) do
+    local n = Q.idnum(it)
+    if n and type(it) == "table" and type(it.first_slot) == "number" then out[n] = it.first_slot; any = true end
+  end
+  return any and out or nil
+end
+
 -- Item ids held, in the order items.owned lists them (bag cells first, then quick slots; first appearance only).
+-- Only the fallback for engines without first_slot.
 function Q.owned_order()
   local out = {}
   local r = E.call("items.owned")
@@ -3676,15 +4187,29 @@ function Q.owned_order()
   return out
 end
 
--- Set of item ids the player carries (bag, active slots, attachments) and optionally the house storage (E23).
+-- Attachment ids in the bag. items.owned never lists attachments; they come from items.attachments_bag (E5). Without that op the
+-- bag's attachments are not counted (logged once) and only the rest of the collection is.
+function Q.bag_attachments()
+  local out = {}
+  if not E.has("items.attachments_bag") then
+    Q.log_once("attachments_bag", "quests: items.attachments_bag is missing, bag attachments are not counted (Pickle)")
+    return out
+  end
+  local r = E.call("items.attachments_bag")
+  local list = type(r) == "table" and (r.attachments or r.items or r) or {}
+  for _, it in ipairs(list) do local n = Q.idnum(it); if n then out[#out + 1] = n end end
+  return out
+end
+
+-- Set of item ids the player carries (bag, active slots, bag attachments) and optionally the house storage (E23).
 function Q.item_set(bag, storage)
   local set = {}
   if bag then
     local r = E.call("items.owned")
     if type(r) == "table" then
       for _, it in ipairs(r.items or {}) do local n = Q.idnum(it); if n then set[n] = true end end
-      for _, it in ipairs(r.attachments or {}) do local n = Q.idnum(it); if n then set[n] = true end end
     end
+    for _, n in ipairs(Q.bag_attachments()) do set[n] = true end
     local q = E.call("items.quick_slots")
     if type(q) == "table" then
       for _, s in ipairs(q) do local n = Q.idnum(s.item_no); if n and (s.count or 0) > 0 then set[n] = true end end
@@ -3726,10 +4251,13 @@ function Q.give(id)
   return false
 end
 
+-- Recruited characters among the six retail ones (Enhanced reads the byte 0x21CD9551, which counts only those); characters.list
+-- also reports characters other mods registered.
+local RETAIL = {toan = true, xiao = true, goro = true, ruby = true, ungaga = true, osmond = true}
 function Q.party_count()
   local n = 0
   local r = E.call("characters.list")
-  if type(r) == "table" then for _, c in ipairs(r) do if c.in_party then n = n + 1 end end end
+  if type(r) == "table" then for _, c in ipairs(r) do if c.in_party and RETAIL[c.id] then n = n + 1 end end end
   return n
 end
 
@@ -3784,7 +4312,7 @@ do
 -- TQ-04 ally dialogue. Enhanced: Dialogues.cs:202-1118 SetDialogue (the per-area NPC loops), 1904 ChangeDialogue,
 -- 497-503 / 205-229 (alternation resets on ally or area change), 1136 (llama 14132 is not talkable).
 -- Each NPC has two lines per ally; talking to the same NPC alternates first / second. Decision D4: the area-38 line
--- overwrite slip of the C# (Dialogues.cs:3127-3136 assigns into the wrong arrays) is NOT copied: Dark Heaven Castle has one
+-- overwrite slip of the C# (Dialogues.cs:275/328/382/436/490 assign into the wrong arrays) is NOT copied: Dark Heaven Castle has one
 -- speaker whose first / second lines alternate like everyone else's.
 E.feature("TQ-04", {"characters.talk_override", "game.npc.talk"}, function(E)
   local Q = E.quests
@@ -3816,7 +4344,8 @@ E.feature("TQ-04", {"characters.talk_override", "game.npc.talk"}, function(E)
     if area.key == "single" then first, second = lines.first, lines.second
     elseif idx ~= nil then first, second = lines.first[idx], lines.second[idx] end
     if first == nil then return nil end
-    local key = tostring(ev.npc)
+    -- Dark Heaven (area 38) shares one alternation slot whatever the npc (Dialogues.cs:1088-1099)
+    local key = area.key == "single" and "single" or tostring(ev.npc)
     local flip = state.alt[key] == 1               -- Enhanced: Dialogues.cs:1904 flips 0 <-> 1 once per talk
     state.alt[key] = flip and 0 or 1
     return (flip and second) or first
@@ -3839,17 +4368,30 @@ end
 do
 -- TQ-06 "Do you have any sidequests?" option and TQ-23 flavour / default replies.
 -- Enhanced: Dialogues.cs:1409-1626 SetDialogueOptions (menu text), 520-870 (isSidequest branches per area), 546 (default reply),
--- TownCharacter.cs:640-700 (the option is the 4th choice of the outside menus, the storage keepers' menus, and Yellow Drops'
--- shop / storage menus). The engine adds the label to those menus (E20); this picks the reply when it is chosen.
+-- TownCharacter.cs:526-575 (the option is the 4th choice of the outside menus and Yellow Drops' shop / storage menus; not the
+-- storage keepers' menus). The engine adds the label to those menus (E20); this picks the reply when it is chosen.
 E.feature("TQ-06", E.quests.NEEDS_OPTION, function(E)
   local Q = E.quests
-  local AREAS = {0, 1, 2, 3, 23}                    -- the four Georama towns and Yellow Drops
+  -- Which menus get the option (Dialogues.cs:1417-1433, TownCharacter.cs:526-575): the outside menus and the interior
+  -- "Hello. / Do you have any sidequests?" menus of the four towns, and Yellow Drops' shop and storage menus. The engine's menu
+  -- selector keeps it off the storage keepers' menus (Hag, Couscous, Basker, Enga) and drops it from shopkeepers while an ally walks.
+  local MENUS = {
+    {0, "outside"}, {0, "interior"}, {1, "outside"}, {1, "interior"}, {2, "outside"}, {2, "interior"}, {3, "outside"}, {3, "interior"},
+    {23, "yd_shop"}, {23, "yd_storage"},
+  }
   local added = {}
   local function add_options()
-    for _, area in ipairs(AREAS) do
-      if not added[area] then
-        local r = E.call("characters.talk_option_add", {area = area, label = Q.OPTION_LABEL})
-        if r then added[area] = true end
+    for _, m in ipairs(MENUS) do
+      local key = m[1] .. m[2]
+      if not added[key] then
+        local r = E.call("characters.talk_option_add", {area = m[1], label = Q.OPTION_LABEL, menu = m[2]})
+        if not r and not added.fallback then
+          -- an engine without the menu selector: one option per area, shown in every menu of it
+          added.fallback = true
+          Q.log_once("menu_selector", "TQ-06: characters.talk_option_add rejected the menu selector, adding the option to whole areas")
+        end
+        if not r and added.fallback then r = E.call("characters.talk_option_add", {area = m[1], label = Q.OPTION_LABEL}) end
+        if r then added[key] = true end
       end
     end
   end
@@ -3975,8 +4517,9 @@ E.feature("TQ-14", {"characters.talk_override", "game.npc.talk", "game.fish.caug
     Q.set("mint_complete", 1)
     if Q.has_item(SAVING_BOOK, true, true) then return T.already_has_reward end
     local first = Q.get("mint_reward") == 0
-    if not Q.give(SAVING_BOOK) then return nil end
-    Q.set("mint_reward", 1)
+    -- With a full bag Q.give notifies and the reward flag stays unset; the text is shown either way, as the C# always shows it
+    -- (otherwise no later hook matches Mint and the stock line would play).
+    if Q.give(SAVING_BOOK) then Q.set("mint_reward", 1) end
     return first and T.complete_reward or T.lost_reward_reclaim
   end)
   Q.ensure_talk()
@@ -4033,7 +4576,16 @@ do
 E.feature("TQ-16", E.quests.NEEDS_OPTION, function(E)
   local Q = E.quests
   local ORDER = {167, 175, 150, 159}                -- bag slots 1-4, in order (SideQuestManager.cs:1218-1245)
+  -- Exact: the C# reads the literal halfwords of bag slots 0-3 (SideQuestManager.cs:1215-1250); items.owned reports each item's
+  -- first_slot, so "item k first appears at slot k" is the same test. Without first_slot, the old approximation (first four
+  -- distinct owned items in order) is used and a warning is logged once.
   local function solved()
+    local slots = Q.first_slots()
+    if slots then
+      for i, id in ipairs(ORDER) do if slots[id] ~= i - 1 then return false end end
+      return true
+    end
+    Q.log_once("first_slot", "TQ-16: items.owned has no first_slot, the Ledan puzzle check is approximate (empty or duplicate slots are not told apart)")
     local owned = Q.owned_order()
     for i, id in ipairs(ORDER) do if owned[i] ~= id then return false end end
     return true
@@ -4060,16 +4612,27 @@ end)
 
 -- TQ-17 the Storage keeper's challenge text and reward -> Map 233. Enhanced: Dialogues.cs:1056-1100, TownCharacter.cs:1360-1367.
 -- The dungeon module runs the challenge: samba_progress (0 none, 1 active, 2 rewarded) and samba_done (set to 1 on success).
--- Not ported here: the C# also writes 255 to 0x21CDD7C6 on the first talk (Dialogues.cs:1070), a dungeon-progress byte for the
--- Moon Sea; the dungeon module owns that.
+-- The C# also writes 255 to 0x21CDD7C6 on the first talk (Dialogues.cs:1068): res_limit_zone_id[4][6], the restriction zone of
+-- Moon Sea floor index 6, which the challenge needs cleared. Here dungeons.limit_zone_set {dungeon=4, floor=6, zone=255} does it
+-- when samba_progress goes 0 -> 1 and again on every load while samba_progress >= 1 (the byte is RAM in the save block).
+-- Without that op the quest still runs and a warning is logged once.
 E.feature("TQ-17", E.quests.NEEDS_OPTION, function(E)
   local Q = E.quests
+  local function apply_zone()
+    if not E.has("dungeons.limit_zone_set") then
+      Q.log_once("limit_zone", "TQ-17: dungeons.limit_zone_set is missing, the Moon Sea floor 7 restriction zone is not cleared")
+      return
+    end
+    E.call("dungeons.limit_zone_set", {dungeon = 4, floor = 6, zone = 255})
+  end
+  Q.on_state_loaded(function() if Q.get("samba_progress") >= 1 then apply_zone() end end)
   Q.on_sidequest(23, 1, function()
     local T = E.data.quest_text.samba_storage
     local progress = Q.get("samba_progress")
     if progress == 0 then
       if Q.party_count() ~= 6 then return T.boss_not_found end
       Q.set("samba_progress", 1)                    -- A5C05C78.pnach:228-231
+      apply_zone()
       return T.challenge_first
     elseif progress == 1 then
       if Q.get("samba_done") == 0 then return T.challenge_repeat end
@@ -4159,7 +4722,7 @@ do
 -- The catch event (E21) carries the fish size as the game's raw float, so the window test keeps the C# floor(size * 10)
 -- (TownCharacter.cs:1481).
 E.feature("TQ-19", {"characters.talk_override", "characters.talk_option_add", "game.npc.option", "game.fish.caught",
-                    "fishing.points_add", "fishing.weights_set", "fishing.visible_set"}, function(E)
+                    "fishing.points_add", "fishing.visible_set"}, function(E)
   local Q = E.quests
   local D = E.data.dungeons
   -- town = the town whose pond the C# reads (0x202A2518), fa = the fishing area the catch event reports.
@@ -4332,10 +4895,11 @@ E.feature("TQ-19", {"characters.talk_override", "characters.talk_option_add", "g
     if Q.get("sam_special") == 1 then E.call("fishing.visible_set", {area = 19, visible = true}) end
   end
   apply_visible()
-  E.on("game.save.loaded", apply_visible)
+  Q.on_state_loaded(apply_visible)
 
-  -- Mardan Eins / Twei / Arise Mardan equipped by Toan: fish weights x2 / x3 / x5 except Mardan (5) and Baron (17).
-  -- Enhanced: TownCharacter.cs:1848 CheckMardanSword, applied when fishing starts; here whenever the weapon changes.
+  -- Mardan Eins / Twei / Arise Mardan equipped by Toan: fishing points of the fish x2 / x3 / x5 except Mardan (5) and Baron (17).
+  -- Enhanced: TownCharacter.cs:1411-1440 (two ints per fish record, FPavg), applied when fishing starts (CheckMardanSword,
+  -- :1848-1875); here whenever the weapon changes. Optional: without fishing.points_multiplier_set only this part is off.
   local MARDAN = {[278] = 2, [279] = 3, [280] = 5}
   local current = 1
   function Q.mardan_multiplier()
@@ -4348,11 +4912,17 @@ E.feature("TQ-19", {"characters.talk_override", "characters.talk_option_add", "g
     return 1
   end
   local function check_mardan()
+    if not E.has("fishing.points_multiplier_set") then
+      Q.log_once("points_multiplier", "TQ-19: fishing.points_multiplier_set is missing, the Mardan sword fishing bonus is off")
+      return
+    end
     local m = Q.mardan_multiplier()
     if m ~= current then
-      if E.call("fishing.weights_set", {multiplier = m, except = {5, 17}}) then current = m end
+      if E.call("fishing.points_multiplier_set", {multiplier = m, except = {5, 17}}) then current = m end
     end
   end
+  -- the engine may reset the multiplier on load: send it again
+  Q.on_state_loaded(function() current = 1; check_mardan() end)
   E.on("game.scene.entered", check_mardan)
   E.every(180, check_mardan)
 end)
@@ -4378,38 +4948,44 @@ E.feature("TQ-22", {"characters.talk_override", "characters.talk_option_add", "g
   -- "all maxed" ending cannot be reached, as upstream.
   local HP_CAP, DEF_CAP, THIRST_CHECK = 250, 99, 120
 
+  -- Retail caps (restored while the phase is 0, e.g. an older save loaded in the same session). The C# thirst cap is a per-frame
+  -- conditional that reverts by itself (PNACH 265-266); the HP cap bytes stay once written (TownCharacter.cs:125-127).
+  -- Values: see plan/GAPS.md (retail numbers to confirm in the engine).
+  local MAYOR_CAPS = {max_hp_cap = 250, thirst_cap = 110, defense_cap = 99}
+  local RETAIL_CAPS = {max_hp_cap = 200, thirst_cap = 100, defense_cap = 99}
   local function apply_caps()
-    if Q.get("mayor_phase") ~= 0 then
-      E.call("player.caps_set", {max_hp_cap = 250, thirst_cap = 110, defense_cap = 99})
-    end
+    E.call("player.caps_set", Q.get("mayor_phase") ~= 0 and MAYOR_CAPS or RETAIL_CAPS)
   end
-  apply_caps()
-  E.on("game.save.loaded", apply_caps)
+  if Q.get("mayor_phase") ~= 0 then apply_caps() end   -- nothing to undo at startup
+  Q.on_state_loaded(apply_caps)                   -- a load can bring any phase: raised or retail caps
 
-  -- Per-character stats (nil = the engine does not report it: counted as maxed, so no reward is offered for it).
+  -- Per-character stats from characters.get (hp/max_hp, defense, max_water for all six). nil = the engine does not report it:
+  -- logged once and flagged unknown, so the pool never changes silently and "all maxed" is never concluded from missing data.
   local function stat(i)
     local c = E.call("characters.get", {id = CHARS[i + 1]})
-    if type(c) ~= "table" then return {} end
-    local water = c.max_water
-    if water == nil then
-      local p = E.call("player.get")
-      if type(p) == "table" and p.character == CHARS[i + 1] then water = p.max_water end
+    if type(c) ~= "table" then return {unknown = true} end
+    local s = {hp = c.max_hp, def = c.defense, water = c.max_water}
+    if s.hp == nil or s.def == nil or s.water == nil then
+      s.unknown = true
+      Q.log_once("mayor_stats", "TQ-22: characters.get lacks defense / max_water, Mayor rewards for them are not offered")
     end
-    return {hp = c.max_hp, def = c.defense or c.defence, water = water}
+    return s
   end
   local function below(v, cap) return type(v) == "number" and v < cap end
 
   -- Enhanced: SideQuestManager.cs:1274-1466 GetMayorSidequestReward. Returns text, item id (or nil).
   local function reward()
     local hps, defs, thirsts = false, false, false
-    local weak_def = {}
+    local weak_def, unknown = {}, false
     for i = 0, 5 do
       local s = stat(i)
+      if s.unknown then unknown = true end
       if below(s.hp, HP_CAP) then hps = true end
       if below(s.def, DEF_CAP) then defs = true; weak_def[i] = true end
       if below(s.water, THIRST_CHECK) then thirsts = true end
     end
     if not hps and not defs and not thirsts then
+      if unknown then return Q.fmt(T.reward_template, {item = T.reward_name.none}), nil, true end
       Q.set("mayor_done", 1)
       return T.all_stats_maxed, nil
     end
@@ -4479,7 +5055,8 @@ E.feature("TQ-22", {"characters.talk_override", "characters.talk_option_add", "g
       elseif sub == 1 then
         return task_text(T.task_get_template)
       end
-      local text, item = reward()
+      local text, item, blocked = reward()
+      if blocked then return text end                 -- stats unknown: keep sub 2 and try again next talk
       if item then
         if not Q.give(item) then return text end      -- keeps sub 2 until it fits
       end
@@ -4500,67 +5077,62 @@ do
 -- Enhanced: Shop.cs:9-58 (UpdateShopPrices, run once when the mod starts, MainMenuThread.cs:26): fixed buy/sell for the
 --   Treasure Chest Key, two amulets and the back-floor keys, and each bait's SELL price = its live BUY price / 4
 --   (ushort integer division, Shop.cs:23-33). The bait rule reads the buy price the game holds, so it is computed from
---   the engine's own price, not from a number in this file.
--- Enhanced: TownCharacter.cs:118 (Memory.WriteByte(0x20291CEE, 1)): Hardening Powder costs 1 Gilda (buy price only).
+--   the engine's own price, not from a number in this file. Chronicle has no item-price read, but shops.set_price echoes
+--   the item's current buy_price and sell_price (CA:13114), and no retail shop lists Carrot, Minon or Battan (CS:49-66),
+--   so each bait is read by one echo call (sell_price 0) and then set to buy // 4 (review finding 4).
+-- Enhanced: TownCharacter.cs:116 (Memory.WriteByte(0x20291CEE, 1)): Hardening Powder SELLS for 1 Gilda (the sell field).
 -- Not here: Matador fishing cost 2000 (TownCharacter.cs:122, ushort at 0x20292A3E) has no engine op (report: needs a
 --   fishing-cost field, the fishing group E21); the item-flag edits of TownCharacter.cs:112-126 are the dungeon module's.
 --
--- Engine: shops.list (read every shop's goods with their buy price: the only way to read an item's price),
--- shops.set_price (item_id, buy_price?, sell_price?).
+-- Engine: shops.set_price (item_id, buy_price?, sell_price?; returns the item's buy_price and sell_price).
 
-E.feature("shops_prices", {"shops.list", "shops.set_price"}, function(E)
+E.feature("shops_prices", {"shops.set_price"}, function(E)
   local data = E.data.shops
   local applied = false
-
-  -- Buy prices the game currently shows, by item number, from every shop's goods.
-  local function live_buy_prices()
-    local list = E.call("shops.list")
-    if type(list) ~= "table" or type(list.shops) ~= "table" then return nil end
-    local prices = {}
-    for _, shop in ipairs(list.shops) do
-      for _, it in ipairs(shop.items or {}) do
-        if prices[it.item_no] == nil and it.buy_price ~= nil then prices[it.item_no] = it.buy_price end
-      end
-    end
-    return prices
-  end
+  local attempts = 0
+  local MAX_ATTEMPTS = 5       -- a failing pass (no save yet) is retried on later scenes, a few times, never forever
 
   local function set(item, buy, sell)
-    local ok, err = E.call("shops.set_price", {item_id = item, buy_price = buy, sell_price = sell})
-    if not ok then E.log("warn", ("shops_prices: item %d price not set: %s"):format(item, err and err.message or "?")) end
-    return ok ~= nil
+    local res, err = E.call("shops.set_price", {item_id = item, buy_price = buy, sell_price = sell})
+    if not res then E.log("warn", ("shops_prices: item %d price not set: %s"):format(item, err and err.message or "?")) end
+    return res
   end
 
-  -- Run once per start (Shop.cs runs once when the mod starts). Idempotent: every value is absolute, and the bait rule
-  -- always divides the buy price, which this feature never changes for baits.
+  -- The buy price the game holds for an item: set_price needs one field, so it is sent the sell price 0 and echoes
+  -- the buy price; the real sell price follows in the second call of the same pass.
+  local function read_buy(item)
+    local res = E.call("shops.set_price", {item_id = item, sell_price = 0})
+    if type(res) == "table" and type(res.buy_price) == "number" then return res.buy_price end
+    return nil
+  end
+
+  -- Run once per start (Shop.cs runs once when the mod starts). Every value is absolute, and the bait rule always
+  -- divides the buy price, which this feature never changes for baits.
   local function apply()
     if applied then return end
+    attempts = attempts + 1
     local all = true
     -- Shop.cs:11-21 and 37-58: explicit buy and sell prices.
-    for _, p in ipairs(data.price_overrides) do all = set(p.item, p.buy, p.sell) and all end
+    for _, p in ipairs(data.price_overrides) do all = (set(p.item, p.buy, p.sell) ~= nil) and all end
     -- Shop.cs:23-33: bait sell = buy / 4 (integer division), buy read live.
     local rule = data.bait_sell_rule
-    local buy = live_buy_prices()
-    if buy then
-      for _, bait in ipairs(rule.baits) do
-        local b = buy[bait.item]
-        if b then
-          all = set(bait.item, nil, b // rule.divisor) and all
-        else
-          -- "verify in game": a bait that no shop lists has no readable price (needs an item-price read op).
-          E.log("warn", "shops_prices: no shop lists " .. bait.name .. " (item " .. bait.item .. "); its sell price is not set")
-        end
+    for _, bait in ipairs(rule.baits) do
+      local b = read_buy(bait.item)
+      if b then
+        all = (set(bait.item, nil, b // rule.divisor) ~= nil) and all
+      else
+        all = false
+        E.log("warn", "shops_prices: could not read the buy price of " .. bait.name .. " (item " .. bait.item .. ")")
       end
-    else
-      all = false
     end
-    -- TownCharacter.cs:118: Hardening Powder 1 G (buy price).
-    all = set(data.hardening_powder.item, data.hardening_powder.price, nil) and all
-    applied = all
+    -- TownCharacter.cs:116 (Memory.WriteByte(0x20291CEE, 1)): the price table is 0x20291A3C + 4 * item, so 0x20291CEE is
+    -- item 172's SELL field (+2), not its buy price (cf. Shop.cs:12: item 181 -> 0x20291D10 buy, 0x20291D12 sell).
+    all = (set(data.hardening_powder.item, nil, data.hardening_powder.price) ~= nil) and all
+    applied = all or attempts >= MAX_ATTEMPTS
   end
 
   apply()
-  -- A price call can fail while no save is loaded; try again on each scene until one full pass worked.
+  -- A price call can fail while no save is loaded; try again on a scene entry until a full pass worked.
   E.on("game.scene.entered", function() apply() end)
 end)
 
@@ -4570,8 +5142,11 @@ do
 -- Shop stock. Ports RS-59 (base stock), RS-60 (daily rotating slot in 7 shops) and RS-61 (Fairy King's Crystal Eyeball).
 -- Data: E.data.shops.base_stock / daily_rotation / fairy_king_crystal_eyeball (DailyShopItem.cs, TownCharacter.cs).
 --
--- Enhanced: DailyShopItem.cs:59-73 BaseShopChanges: Gaffer's last seven goods and the Fairy King attachment shop's last
---   two goods are rewritten once at start (TownCharacter.cs:135).
+-- Enhanced: DailyShopItem.cs:59-73 BaseShopChanges: slots 12..18 of Gaffer's 20-slot list and slots 12, 13 of the
+--   attachment shop (17, 12 goods) are rewritten once at start (TownCharacter.cs:135). On Chronicle's retail lists
+--   (quest/custom_shop.cpp kRetailGoods, shop = (addr - 0x20292020) / 0x28) that is: Gaffer loses Attachment Endurance
+--   (92) and the rest moves up (Fire..Holy, Dinoslayer, Gold Bullion), and the attachment shop gets Metal Breaker 118
+--   and Mimic Breaker 119 appended (review town_shops findings 1-3).
 -- Enhanced: DailyShopItem.cs:79-114 RerollDailyRotation(day): index = day % 5, and each of the 7 shops gets
 --   pool[index][rnd.Next(0, pool.Length)] in one reserved slot; the 7 ids are kept in the save (0x21CE447C-0x21CE4488)
 --   and SetDailyItemsToShop (DailyShopItem.cs:119-134) copies them into the shops at start and whenever the Mayor
@@ -4581,7 +5156,7 @@ do
 -- Enhanced: DailyShopItem.cs:129-133: when the Mayor phase byte (0x21CE4464) ~= 0, Fairy King also sells Item 231
 --   (Crystal Eyeball) at 5000 Gilda. Here the Mayor phase is E.flag("mayor_phase") (set by the Mayor quest module).
 --
--- Engine: shops.list (base lists), shops.set_items (replaces a whole list, max 20), shops.set_price, world.get (day).
+-- Engine: shops.list (base lists), shops.set_items (replaces a whole list, max 20), shops.set_price, world.get (day only).
 
 E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "world.get"}, function(E)
   local data = E.data.shops
@@ -4594,14 +5169,23 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
     gaffer = 0, wiseowl = 1, jack = 8, joker = 12, brooke = 9, ledan = 10, fairyking = 11,
     fairyking_attach = 17,
   }
-  local SHOP_OF_BASE_STOCK = {["Gaffer"] = "gaffer", ["Fairy King attachment shop"] = "fairyking_attach"}
+  -- Proven against kRetailGoods: all seven daily slots sit on their list's -1 terminator (DailyShopItem.cs:97-103).
   local ORDER = {"gaffer", "wiseowl", "jack", "joker", "brooke", "ledan", "fairyking"}
-  local MAX_GOODS = 20          -- shops.set_items limit (a PS2 slot past the 20th does not exist in Chronicle)
+  local MAX_GOODS = 20          -- shops.set_items limit
   local EYEBALL = data.fairy_king_crystal_eyeball
+  local EDITS = data.base_stock_edits
 
   local base            -- [shop_no] = list of item numbers as the engine listed them before this mod changed anything
   local seen_day        -- the day counter value last seen while in town (Enhanced: currentInGameDay)
   local eyeball_on = false
+  local applied_once = false   -- the stored/first stock has been written for the loaded save
+  local warned_set = false
+  local in_game = true         -- false only between a title scene entry and the next scene (no stock at the title)
+
+  local function contains(list, item)
+    for _, v in ipairs(list) do if v == item then return true end end
+    return false
+  end
 
   local function load_base()
     if base then return true end
@@ -4613,26 +5197,28 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
       for _, it in ipairs(shop.items or {}) do items[#items + 1] = it.item_no end
       base[shop.shop_no] = items
     end
-    -- RS-59: the base stock rewrites a shop's last N goods (DailyShopItem.cs:61-72). Chronicle's lists have no fixed
-    -- PS2 addresses, so the group replaces the last N entries (appended when the shop is shorter).
-    local groups = {}
-    for _, row in ipairs(data.base_stock) do
-      local key = SHOP_OF_BASE_STOCK[row.shop]
-      groups[key] = groups[key] or {}
-      table.insert(groups[key], row.item)
+    -- RS-59 (DailyShopItem.cs:62-68): Gaffer's slot 12 (Endurance) is overwritten by the shifted goods, so it is removed.
+    local g = base[SHOP_NO.gaffer]
+    if g then
+      for i, v in ipairs(g) do if v == EDITS.gaffer_remove then table.remove(g, i); break end end
     end
-    for key, group in pairs(groups) do
-      local list = base[SHOP_NO[key]]
-      if list then
-        local first = math.max(1, #list - #group + 1)
-        for i, item in ipairs(group) do list[first + i - 1] = item end
+    -- RS-59 (DailyShopItem.cs:71-72): slots 12, 13 of the 12-good attachment shop = an append.
+    local att = base[SHOP_NO.fairyking_attach]
+    if att then
+      for _, item in ipairs(EDITS.attach_append) do
+        if not contains(att, item) and #att < MAX_GOODS then att[#att + 1] = item end
       end
     end
     return true
   end
 
-  local function with_room(list, item)
-    if #list < MAX_GOODS then list[#list + 1] = item else list[MAX_GOODS] = item end
+  -- Put `item` in the shop's daily slot. Enhanced writes a fixed PS2 slot that is the list's terminator, so it is an
+  -- append (DailyShopItem.cs:97-103); only Gaffer's slot 19 is overwritten when the list is still full (:97, finding 1).
+  local function put(list, item, slot0)
+    local i = slot0 and (slot0 + 1) or (#list + 1)
+    if i > #list + 1 then i = #list + 1 end
+    if i > MAX_GOODS then i = MAX_GOODS end
+    list[i] = item
   end
 
   local function daily_ids()
@@ -4645,21 +5231,26 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
     if not load_base() then return false end
     local ids = daily_ids()
     eyeball_on = E.flag("mayor_phase", 0) ~= 0
-    local touched = {}
-    for _, key in ipairs(ORDER) do touched[key] = true end
-    touched.fairyking_attach = true
-    for key in pairs(touched) do
+    local touched = {"fairyking_attach"}
+    for _, key in ipairs(ORDER) do touched[#touched + 1] = key end
+    for _, key in ipairs(touched) do
       local n = SHOP_NO[key]
       local src = base[n]
       if src then
         local list = {table.unpack(src)}
-        if ids[key] then with_room(list, ids[key]) end                -- DailyShopItem.cs:121-127
+        if ids[key] then                                              -- DailyShopItem.cs:121-127
+          put(list, ids[key], key == "gaffer" and EDITS.gaffer_daily_slot or nil)
+        end
         if key == "fairyking" and eyeball_on then                     -- DailyShopItem.cs:129-133
-          with_room(list, EYEBALL.item)
+          put(list, EYEBALL.item)
           E.call("shops.set_price", {item_id = EYEBALL.item, buy_price = EYEBALL.price})
         end
         local ok, err = E.call("shops.set_items", {shop_no = n, items = list})
-        if not ok then E.log("warn", ("shops_stock: shop %d (%s) not updated: %s"):format(n, key, err and err.message or "?")) end
+        if not ok and not warned_set then
+          -- e.g. another mod (moonmod.dungeon-plus rotates the same shops) already owns the list
+          warned_set = true
+          E.log("warn", ("shops_stock: shop %d (%s) not updated: %s"):format(n, key, err and err.message or "?"))
+        end
       end
     end
     return true
@@ -4675,17 +5266,32 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
     end
     E.set_flag("shop_daily", ids)
     E.log("info", "shops_stock: daily shop items rerolled (day " .. day .. ", index " .. index .. ")")
-    apply()
+    return apply()
+  end
+
+  -- First write for the loaded save: the base stock and the stored (or a first) roll. It needs no world.get: a new game
+  -- has cur_georama -1 until the first dungeon, so world.get fails (CA:2806-2809) while Enhanced already shows its
+  -- stock at the town thread's start (TownCharacter.cs:135-137). `day` is nil then; a save that never rolled gets
+  -- index 0 (a D1 "fresh state" choice: Enhanced would show item 0 until the first day change).
+  local function first_apply(day)
+    local ok
+    if E.flag("shop_daily") == nil then ok = reroll(day or 0) else ok = apply() end
+    if ok then applied_once = true end
   end
 
   local function check()
+    if not in_game then return end                     -- at the title nothing is stocked (a new game has no slot id yet)
     local w = E.call("world.get")
-    if type(w) ~= "table" or w.context == "dungeon" or type(w.day) ~= "number" then return end
-    local day = math.floor(w.day)
+    local have_day = type(w) == "table" and type(w.day) == "number"
+    local day = have_day and math.floor(w.day) or nil
+    if not applied_once then first_apply(day) end
+    if not have_day or w.context == "dungeon" then
+      -- no day check in a dungeon (Enhanced checks in town mode only) or while world.get fails
+      if applied_once and (E.flag("mayor_phase", 0) ~= 0) ~= eyeball_on then apply() end
+      return
+    end
     if seen_day == nil then
       seen_day = day
-      -- A save that never rolled (first run of the mod on it) gets its first roll now. Enhanced would show item 0.
-      if E.flag("shop_daily") == nil then reroll(day) else apply() end
       return
     end
     if day > seen_day then                                            -- TownCharacter.cs:984-989
@@ -4698,9 +5304,14 @@ E.feature("shops_stock", {"shops.list", "shops.set_items", "shops.set_price", "w
 
   E.every(E.ms(1000), check)
   -- A load or a return to the title forgets the day seen (Enhanced reads it again when its town loop starts).
-  E.on("game.save.loaded", function() seen_day = nil; check() end)
+  local function forget() seen_day = nil; applied_once = false end
+  if E.on_state_loaded then
+    E.on_state_loaded(function() forget(); check() end)     -- core: the live state now belongs to another save
+  else
+    E.on("game.save.loaded", function() forget(); check() end)
+  end
   E.on("game.scene.entered", function(ev)
-    if ev.scene_id == "title" then seen_day = nil else check() end
+    if ev.scene_id == "title" then in_game = false; forget() else in_game = true; check() end
   end)
 
   E.shops = {numbers = SHOP_NO, reroll = reroll, apply = apply}
@@ -4725,6 +5336,17 @@ do
 --   points off in areas 11, 13, 33, 35, 37, 14 (TownCharacter.cs:393-401), fishing off in areas 0, 1, 19, 3
 --   (TownCharacter.cs:1069-1096, Only Toan is able to fish here), Xiao first-person height 5.0 (PNACH 0x16A094).
 --
+-- AREAS ARE MapNo. Enhanced's "area" is the byte 0x202A2518 = MapNo (0-3 the towns, 4 the factory, 14 Brownboo, 19 Queens
+-- Sea, 23 Yellow Drops, 38 Dark Heaven, interiors 11/13/33/35/37, -1 credits). Chronicle's world.get().area_id is
+-- cur_georama, the dungeon LAST ENTERED (0..6), so it is never used here. The MapNo is world.get().map_no, present only
+-- in town/edit mode (CA:2836); E.town.on_map_change polls it (and takes map_no from game.world.location_changed when the
+-- engine adds it to the payload). Review town_shops findings 12-15.
+--
+-- Engine shapes assumed (ENGINE_OPS E17/E18/E19, MapNo-keyed): event game.party.town_menu_select {character, map_no?};
+--   party.town_menu_rule_set {allow, block_areas = MapNos, reset_on_map_change?}; party.town_ally_rules_set per-map
+--   booleans, re-sent on each map change. Where the engine does not do something yet (the reset to Toan, the switch
+--   while the menu is open) a Lua fallback works today and is a no-op once the engine does it.
+--
 -- Engine: party.town_menu_rule_set + event game.party.town_menu_select (E18), party.town_set_active, party.town_active,
 -- party.town_ally_rules_set (E19), world.get (area id), scripts.override native.event.run.
 
@@ -4744,50 +5366,165 @@ E.town.talk_camera = {
   [42] = {72, 6},     -- Muska Racka (outside)
 }
 
+E.town = E.town or {}
+
+-- Map watching ------------------------------------------------------------------------------------------------------
+-- E.town.map_no() is the MapNo last seen (nil outside a town or when unknown); E.town.on_map_change(fn(new, old)) runs fn
+-- when it changes, including to and from nil (a dungeon). Polled once a quarter second; a world.get that fails is "no
+-- information" and changes nothing. The poll starts with the first listener.
+do
+  local last, listeners, started = nil, {}, false
+  local function update(m)
+    if m == last then return end
+    local old = last
+    last = m
+    for _, fn in ipairs(listeners) do
+      local ok, err = pcall(fn, m, old)
+      if not ok then E.log("error", "map change: " .. tostring(err)) end
+    end
+  end
+  local function poll()
+    local w = E.call("world.get")
+    if type(w) == "table" then update(type(w.map_no) == "number" and w.map_no or nil) end
+  end
+  function E.town.map_no() return last end
+  function E.town.poll_map() poll() end
+  function E.town.on_map_change(fn)
+    listeners[#listeners + 1] = fn
+    if not started then
+      started = true
+      E.every(E.ms(250), poll)
+      -- the engine may add map_no to the location event (review D); then the change is seen at once
+      E.on("game.world.location_changed", function(ev)
+        if type(ev.map_no) == "number" then update(ev.map_no) end
+      end)
+      E.on("game.scene.entered", function() poll() end)
+      poll()
+    end
+  end
+end
+
+-- Listeners told which character walks ("toan" or an ally): called before the map reload that follows a switch, so a
+-- text set for the reload (town_text, TQ-09) applies to it.
+E.town.walker_listeners = E.town.walker_listeners or {}
+function E.town.walker_changed(id)
+  for _, fn in ipairs(E.town.walker_listeners) do
+    local ok, err = pcall(fn, id)
+    if not ok then E.log("error", "walker change: " .. tostring(err)) end
+  end
+end
+
 -- RS-71 / TQ-01 -------------------------------------------------------------------------------------------------------
 E.feature("town_allies", {"party.town_set_active", "party.town_menu_rule_set"}, function(E)
-  local BLOCKED_AREAS = {4}       -- PNACH RS-71: the Allies menu always beeps in area 4
+  local BLOCKED_MAPS = {4}        -- PNACH RS-71: the Allies menu always beeps in MapNo 4 (the factory)
+  -- Menu cursor index 0..5 (RS-71's native value) in party order, for an engine event that sends the index.
+  local CURSOR_IDS = {[0] = "toan", "xiao", "goro", "ruby", "ungaga", "osmond"}
+  local RETRY_FRAMES = E.ms(250)
+  local GIVE_UP_FRAMES = 60 * 20  -- the choice is dropped if the map never becomes walkable again
 
-  local function area()
-    local w = E.call("world.get")
-    return type(w) == "table" and w.area_id or nil
+  local walker = "toan"           -- the character this mod last asked for
+  local pending                   -- {id, until_frame}: a choice made in the menu, waiting for the walk state
+  local retry
+  local restoring, restoring_until
+
+  local function blocked_here()
+    local m = E.town.map_no()
+    for _, b in ipairs(BLOCKED_MAPS) do if m == b then return true end end
+    return false
+  end
+
+  local function set_walker(id)
+    walker = id
+    E.town.walker_changed(id)
+  end
+
+  -- town_set_active is refused while the menu is open (it needs ED_MODE_WALK, CA:2326-2328), so a choice made in the
+  -- menu is kept and retried each quarter second until the player walks again (Enhanced reloads at once through
+  -- EditInit, PNACH 0x1F7DB4). A refusal for a character who has not joined is final (that is the beep).
+  local function try_pending()
+    if not pending then return end
+    local res, err = E.call("party.town_set_active", {id = pending.id})
+    if res then
+      pending = nil
+    elseif err and tostring(err.message):find("not joined", 1, true) then
+      pending = nil
+      if walker ~= "toan" then set_walker("toan") end
+    elseif E.frame >= pending.until_frame then
+      E.log("warn", "town_allies: switch to " .. pending.id .. " dropped: " .. tostring(err and err.message))
+      pending = nil
+      if walker ~= "toan" then set_walker("toan") end
+    end
+    if not pending and retry then E.cancel(retry); retry = nil end
   end
 
   -- TownCharacter.cs:222-306 / PNACH 0x1F7DB4: the menu choice reloads the map as that character.
   E.on("game.party.town_menu_select", function(ev)
     local id = ev.character
+    if type(id) == "number" then id = CURSOR_IDS[id] end
     if type(id) ~= "string" then return end
-    local a = area()
-    for _, blocked in ipairs(BLOCKED_AREAS) do if a == blocked then return end end
+    if blocked_here() then return end
+    if restoring then E.cancel(restoring); restoring = nil end
+    -- RS-71 checks the party size, the engine checks max HP > 0 (finding 16): refuse an ally not in the party list too.
+    if id ~= "toan" and E.has("party.list") then
+      local list = E.call("party.list")
+      if type(list) == "table" then
+        local found = false
+        for _, c in ipairs(list) do if c.id == id then found = true end end
+        if not found then return end
+      end
+    end
     -- not recruited: town_set_active refuses and the engine's rule gives the beep (coMeSePlay)
-    E.call("party.town_set_active", {id = id})
+    if id ~= walker then set_walker(id) end         -- before the reload so a text set for it applies (TQ-09)
+    pending = {id = id, until_frame = E.frame + GIVE_UP_FRAMES}
+    try_pending()
+    if pending and not retry then retry = E.every(RETRY_FRAMES, try_pending) end
   end)
 
-  -- TownCharacter.cs:859-912: Toan is restored when the area changes.
+  -- TownCharacter.cs:859-912: Toan is restored when the map changes. g_town_character persists across map loads
+  -- (CA:2332, 14333-14341), so the engine option reset_on_map_change does it before the load; until the engine has it,
+  -- the first walking tick of the new map sets Toan (the model reloads visibly, which is the fallback's cost).
   local function restore_toan()
+    if restoring and E.frame > restoring_until then E.cancel(restoring); restoring = nil; return end
     local cur = E.call("party.town_active")
-    if type(cur) == "table" and cur.id and cur.id ~= "toan" then
-      E.call("party.town_set_active", {id = "toan"})
+    if type(cur) == "table" and cur.id == "toan" then
+      if restoring then E.cancel(restoring); restoring = nil end
+      return
+    end
+    if type(cur) == "table" and cur.id then
+      local res = E.call("party.town_set_active", {id = "toan"})
+      if res and restoring then E.cancel(restoring); restoring = nil end
     end
   end
-  E.on("game.world.location_changed", function(ev)
-    local prev = ev.previous
-    if type(prev) == "table" and prev.area_id ~= nil and ev.area_id ~= prev.area_id then restore_toan() end
+  E.town.on_map_change(function(new, old)
+    if pending then pending = nil end
+    if walker ~= "toan" then set_walker("toan") end
+    if new ~= nil and not restoring then
+      restoring_until = E.frame + GIVE_UP_FRAMES
+      restoring = E.every(RETRY_FRAMES, restore_toan)
+      restore_toan()
+    end
   end)
 
-  E.call("party.town_menu_rule_set", {allow = true, block_areas = BLOCKED_AREAS})
+  E.call("party.town_menu_rule_set", {allow = true, block_areas = BLOCKED_MAPS})
+  -- The engine option that resets to Toan on a map change, if this engine has it (the call is refused otherwise).
+  E.call("party.town_menu_rule_set", {allow = true, block_areas = BLOCKED_MAPS, reset_on_map_change = true})
   E.town.restore_toan = restore_toan
 end)
 
 -- TQ-02 / RS-73 / RS-84 / TQ-09 / TQ-03 -------------------------------------------------------------------------------
 E.feature("town_ally_rules", {"party.town_active", "party.town_ally_rules_set", "scripts.override"}, function(E)
-  local EVENT_POINTS_OFF = {[11] = true, [13] = true, [33] = true, [35] = true, [37] = true, [14] = true}  -- TC:393-401
-  local FISHING_OFF = {[0] = true, [1] = true, [19] = true, [3] = true}                                    -- TC:1069-1096
+  local EVENT_POINTS_OFF = {[11] = true, [13] = true, [33] = true, [35] = true, [37] = true, [14] = true}  -- TC:393-401 (MapNo)
+  local FISHING_OFF = {[0] = true, [1] = true, [19] = true, [3] = true}                                    -- TC:1069-1096 (MapNo)
   local XIAO_FP_HEIGHT = 5.0                                                                               -- PNACH 0x16A094
 
   -- Native event program numbers (native.event.run `program_no`) to skip while an ally walks. UNKNOWN: they have to be
   -- read in game (log context.program_no while standing at each door/NPC), so every list is empty. verify in game.
-  -- The hook is installed anyway, so filling a list is all that is left to do.
+  -- Each entry is {program_no =, map_no =, when = function() -> bool}: the program only counts in that MapNo (a bare
+  -- program number would also block same-numbered programs in other maps, RS-73), and `when` is the C# condition (Yaya
+  -- only while 0x21F10004 == 0, TownCharacter.cs:402-405; the mayor door only while 0x21F10014 == 1, :406-409). The
+  -- callback gets only program_no (docs/api/world.md:264), so the MapNo is read from world.get in it.
+  -- Where the MapNo is known: Jibubu = Muska Racka interior 1, Bunbuku = Matataki interior 2, Yaya = Queens interior 5,
+  -- Basker = Queens interior 7 (PNACH 65-88 / RS-73; the interior MapNos are 11/13/33/35/37, not matched to those yet).
   local BLOCKS = {
     cutscene_skips = {},   -- RS-73: the two `jal`s at 0x17A24C / 0x17A27C (PNACH 143-147), skipped for allies
     jibubu_talk = {},      -- Muska Racka interior 1 (PNACH 65-88, nop 0x19DEA8)
@@ -4797,13 +5534,22 @@ E.feature("town_ally_rules", {"party.town_active", "party.town_ally_rules_set", 
     joker_door = {},       -- TQ-02: Queens, Joker's house door (TownCharacter.cs:354-373)
     yellow_drops_bunny = {}, -- TQ-02: Yellow Drops trade-quest bunny (TownCharacter.cs:384-391)
     mayor_door = {},       -- TQ-02/RS-75: the mayor's door event while the options flag is on (TownCharacter.cs:406-409)
+    submarine = {},        -- TQ-09: the Queens Sea submarine is disabled for allies (TownCharacter.cs:1086-1087)
   }
   E.town.event_blocks = BLOCKS
 
-  local blocked = {}
+  local blocked = {}   -- [program_no] = list of entries
   local function rebuild()
     blocked = {}
-    for _, list in pairs(BLOCKS) do for _, no in ipairs(list) do blocked[no] = true end end
+    for _, list in pairs(BLOCKS) do
+      for _, entry in ipairs(list) do
+        local e = type(entry) == "table" and entry or {program_no = entry}   -- a bare number blocks it in every map
+        if e.program_no then
+          blocked[e.program_no] = blocked[e.program_no] or {}
+          table.insert(blocked[e.program_no], e)
+        end
+      end
+    end
   end
   rebuild()
   E.town.rebuild_blocks = rebuild
@@ -4813,33 +5559,39 @@ E.feature("town_ally_rules", {"party.town_active", "party.town_ally_rules_set", 
     return type(cur) == "table" and cur.id ~= nil and cur.id ~= "toan"
   end
 
+  local function blocks_here(program_no)
+    local entries = blocked[program_no]
+    if not entries then return false end
+    local w = E.call("world.get")
+    local map_no = type(w) == "table" and w.map_no or nil
+    for _, e in ipairs(entries) do
+      if (e.map_no == nil or e.map_no == map_no) and (e.when == nil or e.when()) then return true end
+    end
+    return false
+  end
+
   local ok, err = E.call("scripts.override", {id = "native.event.run"}, function(ctx)
-    if blocked[ctx.program_no] and ally_walking() then return {handled = true} end
+    if blocked[ctx.program_no] and ally_walking() and blocks_here(ctx.program_no) then return {handled = true} end
     return {handled = false}
   end)
   if not ok then E.log("warn", "town_ally_rules: native.event.run override not installed: " .. tostring(err and err.message)) end
 
-  -- E19 rules depend on the area (event points and fishing are only gated in some), so they are set per area.
-  local function apply_rules(area)
-    if type(area) ~= "number" then return end
+  -- E19 rules depend on the MapNo (event points and fishing are only gated in some maps), so they are set per map.
+  local function apply_rules(map_no)
+    if type(map_no) ~= "number" then return end
     local res, e = E.call("party.town_ally_rules_set", {
       stairs = false,
-      event_points = not EVENT_POINTS_OFF[area],
-      fishing = not FISHING_OFF[area],
-      house_doors = "complete_or_parts",
+      event_points = not EVENT_POINTS_OFF[map_no],
+      fishing = not FISHING_OFF[map_no],
+      house_doors = "complete_or_parts",     -- incl. Enhanced's 5-part exceptions (Claude's house MapNo 0 h4, Cacao's 1 h1)
       xiao_fp_height = XIAO_FP_HEIGHT,
     })
     if not res then E.log("warn", "town_ally_rules: rules not set: " .. tostring(e and e.message)) end
   end
   E.town.apply_ally_rules = apply_rules
 
-  E.on("game.world.location_changed", function(ev) apply_rules(ev.area_id) end)
-  E.on("game.scene.entered", function()
-    local w = E.call("world.get")
-    if type(w) == "table" then apply_rules(w.area_id) end
-  end)
-  local w = E.call("world.get")
-  if type(w) == "table" then apply_rules(w.area_id) end
+  E.town.on_map_change(function(new) apply_rules(new) end)
+  apply_rules(E.town.map_no())
 end)
 
 end
@@ -4849,6 +5601,7 @@ do
 -- (TownCharacter.cs:595-615): in areas 23 (Yellow Drops), 40 and 38 (Dark Heaven) the clock is switched on
 -- (0x203A3920 = 0) and given the current time (0x21CD4310 -> 0x202A28F4). Engine E17 world.clock_areas_set runs the
 -- town clock in those areas for as long as the mod is loaded. (Area 40 is in the C#: PLAN_REVIEW row 7.)
+-- These numbers are MapNos (world.get().map_no), not world.get().area_id, which is the last dungeon (review finding 20).
 -- The shop day check of TQ-24 is in shops_stock.lua.
 
 E.feature("town_clock", {"world.clock_areas_set"}, function(E)
@@ -4866,14 +5619,16 @@ do
 --   and the Demon Shaft visit count (0x21CE70A0) is raised to 1 if 0; DemonShaftUnlockCheck sets that count back to 0
 --   while the world map is open and the flag is still 0, so Demon Shaft stays locked until the game is cleared.
 --   After the credits the save menu is forced open.
--- Here: the credits are seen as game.world.location_changed with area_id == -1; E.flag("game_cleared") records it
+-- Here: the credits are a map_no of -1 in game.world.location_changed, which needs the engine to add map_no to that payload
+--   (E18/E19 ask, review finding 21): world.get fails or answers a dungeon number 0..6 then (map_no exists only for
+--   MapNo >= 0), so area_id can never be -1, and debug.inspect is not permitted to the mod. Until then the flag is not set. E.flag("game_cleared") records it
 --   (E.town.game_cleared() reads it for the cheat module, which must not unlock Demon Shaft before). The visit-count lock
 --   needs the native story value id behind 0x21CE70A0, which is not known: DEMON_SHAFT_VISIT stays nil (verify in
 --   game); with an id it is written 0 until cleared and 1 at the credits (world.story_value_set).
 -- Native already: Chronicle's world map shows Demon Shaft only after the game is cleared, so the lock matters only if a
 --   mod/cheat opens it early. The "forced save after the credits" is an upstream PS2 fix (menu byte writes) and is not
 --   ported; check in game whether Chronicle already saves after the credits.
--- RS-83 (PNACH 280-282): in Muska Racka (area 3) two data words (0x1D3CB68, 0x1D3CB6C) are forced to 1, "Jibubu stays
+-- RS-83 (PNACH 280-282): in Muska Racka (MapNo 3, world.get().map_no; area_id would only mean "last dungeon = Sun & Moon") two data words (0x1D3CB68, 0x1D3CB6C) are forced to 1, "Jibubu stays
 --   inside". The words are not a known map flag; JIBUBU stays nil (verify in game) and with {map_id, flag_id} it is
 --   written true on entering area 3 (world.map_flag_set).
 
@@ -4881,7 +5636,7 @@ E.town = E.town or {}
 E.feature("town_credits", function(E)
   local DEMON_SHAFT_VISIT = nil          -- story value id, verify in game
   local JIBUBU = nil                     -- {map_id = ?, flag_id = ?}, verify in game
-  local CREDITS_AREA = -1                -- TownCharacter.cs:1879
+  local CREDITS_MAP = -1                 -- TownCharacter.cs:1879
 
   function E.town.game_cleared() return E.flag("game_cleared", false) == true end
 
@@ -4891,19 +5646,30 @@ E.feature("town_credits", function(E)
     end
   end
 
-  E.on("game.world.location_changed", function(ev)
-    if ev.area_id == CREDITS_AREA and not E.town.game_cleared() then
-      E.set_flag("game_cleared", true)                                 -- 0x21CE448B = 1
-      if DEMON_SHAFT_VISIT then
-        local v = E.call("world.story_value_get", {id = DEMON_SHAFT_VISIT})
-        if v and v.value == 0 then E.call("world.story_value_set", {id = DEMON_SHAFT_VISIT, value = 1}) end
-      end
-    elseif ev.area_id == 3 and JIBUBU then
+  local function credits()
+    if E.town.game_cleared() then return end
+    E.set_flag("game_cleared", true)                                 -- 0x21CE448B = 1
+    if DEMON_SHAFT_VISIT then
+      local v = E.call("world.story_value_get", {id = DEMON_SHAFT_VISIT})
+      if v and v.value == 0 then E.call("world.story_value_set", {id = DEMON_SHAFT_VISIT, value = 1}) end
+    end
+  end
+
+  -- A map was entered (MapNo from the poll in town_allies.lua or the event payload).
+  local function entered(map_no)
+    if map_no == CREDITS_MAP then credits()
+    elseif map_no == 3 and JIBUBU then
       E.call("world.map_flag_set", {map_id = JIBUBU.map_id, flag_id = JIBUBU.flag_id, value = true})
     else
       lock()
     end
+  end
+
+  E.on("game.world.location_changed", function(ev)
+    if type(ev.map_no) == "number" then entered(ev.map_no) else lock() end
   end)
+  E.town.on_map_change(function(new) if new ~= nil then entered(new) end end)
+
   E.town.credits_config = function(visit, jibubu) DEMON_SHAFT_VISIT = visit; JIBUBU = jibubu end
 end)
 
@@ -4920,6 +5686,8 @@ do
 --   message file next loads.
 -- The text itself comes from E.data.dialogue_town (already in language-file notation).
 --
+-- TQ-09's fishing text is set per walker, not at load (see fishing_text below).
+--
 -- KEYS: the message keys cannot be derived here. No lang-export of the disc is available on this machine (DC_Web
 -- documents `darkcloud --export-text`, which needs the user's own data). Every entry is nil = verify in game: run the
 -- export, find the message of the original line (Enhanced's own byte addresses name them: intro 0x20370A4E; Fairy
@@ -4933,15 +5701,11 @@ do
 -- current ops. Needs an engine option "name token 1 = town walker" (report).
 
 E.town = E.town or {}
-E.town.TEXT_KEYS = {
-  intro = nil,                 -- TQ-11, verify in game
-  fairy_king_renee = nil,      -- TQ-10, verify in game
-  fishing_disabled = {         -- TQ-09, per area id; verify in game
-    [0] = nil, [1] = nil, [19] = nil, [3] = nil,
-  },
-  finished = {                 -- TQ-05: finished[area_name][npc] = key; verify in game (49 entries, all nil)
-    norune = {}, matataki = {}, queens = {}, muska = {},
-  },
+-- The keys come from data/text_keys.lua (lang-export of the PAL data, plan/text-keys.md); tests may overwrite fields.
+E.town.TEXT_KEYS = E.data.text_keys or {
+  intro = nil, fairy_king_renee = nil,
+  fishing_disabled = {[0] = nil, [1] = nil, [19] = nil, [3] = nil},   -- per MapNo
+  finished = {norune = {}, matataki = {}, queens = {}, muska = {}},
 }
 
 E.feature("town_text", {"text.set"}, function(E)
@@ -4960,9 +5724,27 @@ E.feature("town_text", {"text.set"}, function(E)
 
   put(KEYS.intro, texts.intro_norune_new_game)                       -- Dialogues.cs:1842
   put(KEYS.fairy_king_renee, texts.fairy_king_renee_house)           -- Dialogues.cs:1778
-  for name, text in pairs(texts.fishing_disabled) do                 -- Dialogues.cs:1698
-    put(KEYS.fishing_disabled[AREA_OF_FISHING_TEXT[name]], text)
+  -- TQ-09: "Only Toan is able to fish here." is Enhanced's text only while an ally walks (TownCharacter.cs:1069-1096,
+  -- Dialogues.cs:1696-1715; the map reload restores the original for Toan). text.set lasts while the mod is loaded and
+  -- applies on the next message-file load, so it is set when an ally is chosen (before the map reload that follows) and
+  -- cleared when Toan walks again (town_allies tells the walker, E.town.walker_changed). Review finding 22.
+  local fishing_set = false
+  local function fishing_text(ally)
+    if ally == fishing_set then return end
+    fishing_set = ally
+    for name, text in pairs(texts.fishing_disabled) do
+      local key = KEYS.fishing_disabled[AREA_OF_FISHING_TEXT[name]]
+      if not key then
+        if ally then skipped = skipped + 1 end
+      elseif ally then
+        local ok, err = E.call("text.set", {key = key, text = text})
+        if not ok then E.log("warn", "town_text: " .. key .. " not set: " .. tostring(err and err.message)) end
+      else
+        E.call("text.clear", {key = key})
+      end
+    end
   end
+  table.insert(E.town.walker_listeners, function(id) fishing_text(id ~= "toan") end)
   for area, rows in pairs(finished) do                               -- Dialogues.cs:3143-3204
     for _, row in ipairs(rows) do
       put(KEYS.finished[area] and KEYS.finished[area][row.npc], row.text)
@@ -4991,17 +5773,38 @@ local function defn(id)
 end
 W.defn = defn
 
+-- Per-tick caches from core.lua (E.world / E.player) when the core has them, else the plain calls.
+function W.world() if E.world then return E.world() end return (E.call("world.get")) end
+function W.player() if E.player then return E.player() end return (E.call("player.get")) end
+
+-- Runs fn when a save is loaded or the title screen is entered (state that must not survive another save).
+function W.on_state_loaded(fn)
+  if E.on_state_loaded then E.on_state_loaded(fn); return end
+  E.on("game.save.loaded", fn)
+  E.on("game.scene.entered", function(ev) if ev.scene_id == "title" then fn() end end)
+end
+
+-- Active (HUD) element of a weapon instance as a name: WEAPON_HAVE.best_elem when the engine reports it
+-- (inst.best_elem / inst.active_element: 0..4 = fire..holy, anything else none), else nil (the tracker in weapons_element).
+local KEYS = {"fire", "ice", "thunder", "wind", "holy"}
+function W.best_elem_name(inst)
+  local v = inst and (inst.active_element or inst.best_elem)
+  if v == nil then return nil end
+  if type(v) == "string" then return v end
+  return KEYS[v + 1] or "none"
+end
+
 -- Dungeon, playing on the floor (not loading, not in a menu or paused), the active character `char` with weapon `no`.
 function W.equipped(char, no)
-  local w = E.call("world.get")
+  local w = W.world()
   if type(w) ~= "table" or w.context ~= "dungeon" or w.walking ~= true then return false end
-  local p = E.call("player.get")
+  local p = W.player()
   if type(p) ~= "table" or p.character ~= char then return false end
   return p.weapon ~= nil and (p.weapon.item_no or p.weapon.id) == no
 end
 
 function W.walking()
-  local w = E.call("world.get")
+  local w = W.world()
   return type(w) == "table" and w.context == "dungeon" and w.walking == true
 end
 
@@ -5053,12 +5856,12 @@ end
 E.feature("weapons_bone_rapier", {"dungeons.bone_door_rule_set"}, function(E)
   local on, shown = false, false
   E.every(E.ms(250), function()
+    -- Only inside the walking gate (Dungeon.cs:96-132): a pause or menu must not flip the rule to default and back.
+    if not W.walking() then return end
     local want = W.equipped("toan", 290)
-    if W.walking() or on then
-      if want ~= on then
-        on = want
-        E.call("dungeons.bone_door_rule_set", {open_with = want and "square" or "default"})
-      end
+    if want ~= on then
+      on = want
+      E.call("dungeons.bone_door_rule_set", {open_with = want and "square" or "default"})
     end
   end)
   local function reset() shown = false end
@@ -5092,6 +5895,7 @@ E.feature("weapons_seventh_heaven", {"items.attachments_bag", "items.attachment_
     for k in pairs(now) do if seen[k] == nil then ids[#ids + 1] = k end end
     table.sort(ids)
     seen = now
+    local gave = false
     for _, k in ipairs(ids) do
       local a = now[k]
       local id = aid(a)
@@ -5102,12 +5906,14 @@ E.feature("weapons_seventh_heaven", {"items.attachments_bag", "items.attachment_
           if ok then
             local p = E.data.popups.seventh_heaven_gift
             E.popup(p.text, p.ms)
-            seen = snapshot()
+            gave = true
           end
         end
-        if gem then return end   -- CE:171 "return" after a gem
+        -- CE:171 restarts the watcher after a gem; here every new attachment of this window is handled in order
+        -- (two in one 250 ms window both get their roll).
       end
     end
+    if gave then seen = snapshot() end   -- the gifts themselves are not new attachments
   end)
 end)
 
@@ -5177,6 +5983,10 @@ end)
 -- one, tracked here (champions: other modules record their scale in E.enemy_scales so they never shrink).
 E.enemy_scales = E.enemy_scales or {}
 E.feature("weapons_tall_hammer", {"game.enemy_hit", "entities.scale_set"}, function(E)
+  -- Enemy handles are per floor: forget the recorded sizes of the previous one (champion scales are re-recorded by
+  -- their module when it spawns them).
+  local function clear() for k in pairs(E.enemy_scales) do E.enemy_scales[k] = nil end end
+  E.on("game.dungeon.generated", clear)
   E.on("game.enemy_hit", function(ev)
     if not mine(ev, 324, "goro") or not ev.entity then return end
     local size = E.enemy_scales[ev.entity] or 1.0
@@ -5199,6 +6009,8 @@ function W.inferno_attack(base, att, hp, maxhp, thirst, maxthirst)
   return t + hb + tb, t
 end
 E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
+  local sent
+  E.on("game.scene.entered", function() sent = nil end)   -- a new floor may have dropped the formula: re-register
   E.every(E.ms(250), function()
     if not W.equipped("goro", 329) then return end
     local p = E.call("player.get")
@@ -5206,37 +6018,56 @@ E.feature("weapons_inferno", {"combat.register_formula"}, function(E)
     local th = E.call("player.thirst_get")
     if not (p and c and th and p.weapon) then return end
     local att = 0
-    local a = E.call("weapons.attachments_get", {id = 329, character = "goro"})
+    local a = E.call("weapons.attachments_get", {id = 329, character = "goro", slot = p.weapon.slot})
     for i, s in ipairs(a and a.attachments or {}) do if i <= 4 and s.attack then att = att + s.attack end end
+    if not (c.max_hp and c.max_hp > 0 and th.max_water and th.max_water > 0) then return end   -- 0 would give NaN -> x100
     local new, _ = W.inferno_attack(p.weapon.attack, att, c.hp, c.max_hp, th.water, th.max_water)
     local real = p.weapon.attack + att
-    E.call("combat.register_formula", {id = "inferno", operation = "multiply", weapon_id = 329, character_id = 2,
-      value = math.min(100, new / math.max(1, real))})
+    local value = math.min(100, new / math.max(1, real))
+    -- Registered once; re-registered (same id replaces) only when the factor changes, not every 250 ms.
+    if sent == nil or math.abs(value - sent) > 1e-6 then
+      if E.call("combat.register_formula", {id = "inferno", operation = "multiply", weapon_id = 329, character_id = 2,
+        value = value}) then sent = value end
+    end
   end)
 end)
 
 -- RS-50 Mobius Ring (CE:571-695): damage starts at attack+magic, += damage/2 per charge flash (cap 65535), message,
 -- written to the live orbs after release. Needs E9.
+-- The damage is bounded to the charge it belongs to: with release info from E9 (ev.released, optionally ev.orb_ids) the
+-- window starts at the release and lasts 10 s; any new charge start (level restarts) or the next normal attack
+-- (ev.released with no flash, or a player.charge level 0) ends it. Without release info (E9 sends flashes only) the
+-- window starts at the last flash, lasts 10 s, and ends at the next charge start. Deviation: an uncharged orb attack
+-- fired inside that window still gets the charged damage until E9 reports the release; and (CE:597-628) a release while
+-- waiting for the next flash gets one extra x1.5 upstream, timing dependent, not reproduced.
 E.feature("weapons_mobius", {"game.player.charge", "combat.orb_damage_set"}, function(E)
-  local damage, last_level, pending_until
+  local damage, last_level, pending_until, released
+  local function stop() damage, pending_until, released, last_level = nil, nil, nil, nil end
   E.on("game.player.charge", function(ev)
     if ev.character ~= "ruby" or not W.equipped("ruby", 341) then return end
+    if ev.released then
+      -- E9 release info: the flashes are over, the orbs exist now.
+      if damage then released = true; pending_until = E.frame + E.ms(10000) end
+      return
+    end
+    if ev.flash == false or (ev.level == 0 and not ev.flash) then stop(); return end   -- the next attack
     if damage == nil or (ev.level and last_level and ev.level <= last_level) then
-      local p = E.call("player.get")
+      local p = W.player()
       local d = W.defn(341)
       local mag = 0
       for _, i in ipairs(d and d.instances or {}) do if i.character == "ruby" and i.equipped then mag = i.stats.magic end end
       damage = (p and p.weapon and p.weapon.attack or 0) + mag
+      released = nil
     end
     last_level = ev.level
     if damage >= 65535 then damage = 65535 else damage = damage + damage // 2 end
     local msg = damage > 9000 and "Total damage is over 9000" or ("Total damage " .. damage)
     E.popup(msg, 2000)   -- sleep 1500 + 500 (CE:639)
-    pending_until = E.frame + E.ms(10000)
+    if not released then pending_until = E.frame + E.ms(10000) end
   end)
   E.every(3, function()
     if damage and pending_until then
-      if E.frame > pending_until then damage, pending_until = nil, nil
+      if E.frame > pending_until then stop()
       else E.call("combat.orb_damage_set", {damage = damage}) end
     end
   end)
@@ -5271,22 +6102,27 @@ E.feature("weapons_secret_armlet", {"dungeons.circles_get", "dungeons.circles_se
   end)
 end)
 
--- RS-52 Hercules' Wrath (CE:758-783): when Ungaga is hurt, 30% Stamina (1800 frames, the engine's native duration).
-E.feature("weapons_hercules", {"game.player.hit", "player.status_add"}, function(E)
-  E.on("game.player.hit", function(ev)
-    if ev.character == "ungaga" and (ev.damage or 0) > 0 and W.equipped("ungaga", 356) and rng(100) < 30 then
-      E.call("player.status_add", {status = "stamina"})
-    end
+-- RS-52 Hercules' Wrath (CE:758-783): any HP drop of Ungaga seen over 100 ms (poison and other non-hit damage too)
+-- gives a 30% chance of Stamina (1800 frames, the engine's native duration).
+E.feature("weapons_hercules", {"characters.get", "player.status_add"}, function(E)
+  local last
+  E.every(E.ms(100), function()
+    if not W.equipped("ungaga", 356) then last = nil; return end
+    local c = E.call("characters.get", "ungaga")
+    local hp = c and c.hp
+    if not hp then return end
+    if last and hp < last and rng(100) < 30 then E.call("player.status_add", {status = "stamina"}) end
+    last = hp
   end)
 end)
 
--- RS-53 Babel's Spear (CE:785-822): 6% per hit, stop 300 frames on every rendered enemy.
+-- RS-53 Babel's Spear (CE:785-822): 6% per hit, stop 300 frames on every enemy with renderStatus == 2 (state == 2, on the floor).
 E.feature("weapons_babel", {"game.enemy_hit", "combat.status_add", "entities.query"}, function(E)
   E.on("game.enemy_hit", function(ev)
     if not mine(ev, 357, "ungaga") then return end
     if rng(100) < 6 then
       for _, m in ipairs(monsters()) do
-        if m.revealed then E.call("combat.status_add", {entity = m.entity_id, status = "stop", duration_frames = 300}) end
+        if m.state == nil or m.state == 2 then E.call("combat.status_add", {entity = m.entity_id, status = "stop", duration_frames = 300}) end
       end
     end
   end)
@@ -5339,9 +6175,11 @@ do
 -- definition_set field map (WEAPON_DATA, DC_Web itemdata.hpp): whp -> durability, attack/endurance/speed/magic, maxattack ->
 -- attack_max, maxmagic -> magic_max, fire..holy -> elem[1..5], dinoslayer..mage -> vs_monster[1..10], effect (set 1) ->
 -- low byte of flags, effect2 (set 2) -> high byte of flags (Weapons.cs:3589-3590 offsets 0x744/0x745 = flags +0x38/+0x39),
--- buildup (8 bytes at +0x3C) -> buildup_mask0 (bytes 0-3) / buildup_mask1 (bytes 4-7), synth3/synth4 -> see below.
--- NOT expressible: a single socket byte (definition_set only takes the whole 6-entry hole[] array, which weapons.get does
--- not return), so "synth slot N = 1" raises hole_num to at least N; and weapons.stats_set has no level field (PW-10).
+-- buildup (8 bytes at +0x3C) -> buildup_mask0 (bytes 0-3) / buildup_mask1 (bytes 4-7), synth3/synth4 -> `hole`.
+-- Sockets: the game reads hole[i] only (hole_num is unused by src/game), and definition_set takes the whole 6-entry hole[]
+-- array (weapons.get does not return it), so the retail arrays (itemdata.cpp:1220) are written with the extra socket set:
+-- E.data.weapon_holes. TODO: switch to read-modify-write of bytes 2-3 / 3-4 when weapons.get returns hole[].
+-- NOT expressible: weapons.stats_set has no level field yet (PW-10, the Synth Sphere feature stays off until it does).
 
 local W = E.wx
 local defn = W.defn
@@ -5363,7 +6201,7 @@ local function load_state(id)
     durability = d.stats.durability, attack = d.stats.attack, endurance = d.stats.endurance, speed = d.stats.speed,
     magic = d.stats.magic, attack_max = d.stat_caps and d.stat_caps.attack, magic_max = d.stat_caps and d.stat_caps.magic,
     elem = copy(d.elements or {0, 0, 0, 0, 0}), vs = copy(d.monster_effectiveness or {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}),
-    flags = d.flags or 0, holes = d.socket_count or 0, m0 = masks[1] or 0, m1 = masks[2] or 0,
+    flags = (d.flags or 0) & 0x7FFF, hole = nil, m0 = masks[1] or 0, m1 = masks[2] or 0,
   }
 end
 
@@ -5383,8 +6221,7 @@ local function apply_row(st, row, value)
   elseif MON[f] then st.vs[MON[f]] = value
   elseif f == "effect" then st.flags = (st.flags & 0xFF00) | (value & 0xFF)
   elseif f == "effect2" then st.flags = (st.flags & 0x00FF) | ((value & 0xFF) << 8)
-  elseif f == "synth3" then st.holes = math.max(st.holes, 3)
-  elseif f == "synth4" then st.holes = math.max(st.holes, 4)
+  elseif f == "synth3" or f == "synth4" then st.hole = copy(E.data.weapon_holes[f])
   elseif f == "buildup" then write_buildup(st, row.sub or 0, WIDTH[w] or 2, value)
   else return false end
   return true
@@ -5401,7 +6238,7 @@ end
 function W.definition_args(id, st)
   return {id = id, durability = st.durability, attack = st.attack, endurance = st.endurance, speed = st.speed,
           magic = st.magic, attack_max = st.attack_max, magic_max = st.magic_max, elem = st.elem, vs_monster = st.vs,
-          flags = st.flags, hole_num = st.holes, buildup_mask0 = st.m0, buildup_mask1 = st.m1}
+          flags = st.flags & 0x7FFF, hole = st.hole, buildup_mask0 = st.m0, buildup_mask1 = st.m1}
 end
 
 E.feature("weapons_balance", {"weapons.definition_set"}, function(E)
@@ -5443,9 +6280,13 @@ end)
 
 -- PW-13: Lamb's Sword thresholds. Enhanced: Weapons.cs:3350-3352 (double at 0x202A1818 "transform", float at 0x202A188C
 -- "stats"). Mapping to the engine names is an assumption (both values are 0.5): transform -> wolf, stats -> human.
+-- Both literals take one shared value (0.5). SwordDmgCheck1 (dun/gameloop.cpp:3827, the crossing message / SE) has its
+-- own 0.2 literal upstream; it is the engine's to read the same constant (not a separate key: an unknown key would fail
+-- the whole constants_set call).
 E.feature("weapons_lamb", {"game.constants_set"}, function(E)
   local t = E.data.lamb_thresholds
-  E.call("game.constants_set", {lamb_wolf_threshold = t[1].value, lamb_human_threshold = t[2].value})
+  local v = t[1].value   -- one shared constant: both literals are 0.5
+  E.set_constants({lamb_wolf_threshold = v, lamb_human_threshold = v})
 end)
 
 -- Weapon prices. Enhanced: Shop.cs:67-81 (newBuyPrices / newSellPrices from 0x20291E40). shops.set_price takes 0..32767
@@ -5483,7 +6324,7 @@ E.feature("weapons_effect_rolls", {"weapons.definition_set"}, function(E)
         end
         if f ~= flags[row.id] then
           flags[row.id] = f
-          E.call("weapons.definition_set", {id = row.id, flags = f})
+          E.call("weapons.definition_set", {id = row.id, flags = f & 0x7FFF})
         end
       end
     end
@@ -5491,14 +6332,28 @@ E.feature("weapons_effect_rolls", {"weapons.definition_set"}, function(E)
   E.every(E.ms(1000), function() for _, row in ipairs(E.data.weapon_effect_rolls) do roll_row(row) end end)
 end)
 
--- PW-10: empty Synth Sphere in the first socket makes the weapon +5 stats. Enhanced: Weapons.cs:69-3306 (poll 64 ms,
--- only in the customize menu, hovered weapon). Port: poll every 500 ms outside dungeon play (no menu event exists).
--- The weapon level cannot be set (no op), so only the stats change; revert keys on the sphere being gone.
--- D4: Weapons.cs:144 reset the former-stats of Toan slot 2 instead of slot 0; here the state is per weapon and the
--- revert restores the same weapon.
+-- PW-10: empty Synth Sphere in the first socket makes the weapon +5 (level and stats). Enhanced: Weapons.cs:69-3306
+-- (poll 64 ms, only in the customize menu, hovered weapon, :115-145).
+-- OFF until weapons.stats_set accepts `level` (probed once at load: the engine refuses unknown fields with "unsupported
+-- weapon stat field"). Without the level the feature would only be a free stat bump.
+-- Port: no menu event exists, so outside dungeon play every 2 s only the weapons known to be owned (a full weapons.get
+-- sweep of all ids runs every 10 s to discover them) plus the equipped one are read. Per instance state (E.flag
+-- "synth:<char>:<slot>") stores the applied per-stat deltas; the revert runs only while the weapon is still exactly +5
+-- and the sphere is gone (Weapons.cs:131-145), and restores level 5 - former.
+-- D4: Weapons.cs:144 reset the former-stats of Toan slot 2 instead of slot 0; here the state is per weapon.
+local function level_supported()
+  local _, err = E.call("weapons.stats_set", {id = 257, character = "toan", slot = 99, level = 5})
+  return not (err and tostring(err.message):find("unsupported weapon stat field", 1, true))
+end
+W.level_supported = level_supported
+
 E.feature("weapons_synth_sphere", {"weapons.attachments_get", "weapons.stats_set"}, function(E)
+  if not level_supported() then
+    E.log("info", "weapons_synth_sphere is off: weapons.stats_set has no level field in this engine")
+    return
+  end
   local cfg = E.data.synth_sphere
-  local ids
+  local ids, owned = nil, {}
   local function all_ids()
     if ids then return ids end
     ids = {}
@@ -5511,37 +6366,56 @@ E.feature("weapons_synth_sphere", {"weapons.attachments_get", "weapons.stats_set
     local first = a and a.attachments and a.attachments[1]
     return first and first.occupied and first.item_no == cfg.socket_item_id and (first.sphere_weapon_no or 0) == cfg.synthesised_item_id
   end
-  local function bump(inst, id, delta)
-    local st = inst.stats
-    local f = function(v) return math.max(0, math.min(32767, v + delta)) end
-    E.call("weapons.stats_set", {id = id, character = inst.character, slot = inst.slot, attack = f(st.attack),
-      endurance = f(st.endurance), speed = f(st.speed), magic = f(st.magic)})
+  local STATS = {"attack", "endurance", "speed", "magic"}
+  local function add(v, d) return math.max(0, math.min(32767, v + d)) end
+  local function write(id, inst, deltas, level)
+    local a = {id = id, character = inst.character, slot = inst.slot, level = level}
+    for _, k in ipairs(STATS) do a[k] = add(inst.stats[k] or 0, deltas[k]) end
+    return E.call("weapons.stats_set", a)
   end
-  local function scan()
-    if W.walking() then return end
-    for _, id in ipairs(all_ids()) do
-      local d = defn(id)
-      for _, inst in ipairs(d and d.instances or {}) do
-        local k = key(inst.character, inst.slot)
-        local s = E.flag(k)
-        if s and s.id ~= id then s = nil; E.set_flag(k, nil) end
-        local diff = cfg.target_level - (inst.level or 0)
-        if s or diff > 0 then
-          if empty_sphere(id, inst.character, inst.slot) then
-            if diff > 0 and not s then
-              bump(inst, id, diff)
-              E.set_flag(k, {id = id, former = diff})
-            end
-          elseif s then
-            bump(inst, id, -s.former)
-            E.set_flag(k, nil)
+  local function handle(id, d)
+    local any = false
+    for _, inst in ipairs(d.instances or {}) do
+      any = true
+      local k = key(inst.character, inst.slot)
+      local s = E.flag(k)
+      -- another weapon (other id, or no longer +5 after a level-up) in this slot: the stored bump no longer applies
+      if s and (s.id ~= id or (inst.level or 0) ~= cfg.target_level) then s = nil; E.set_flag(k, nil) end
+      local diff = cfg.target_level - (inst.level or 0)
+      if s or diff > 0 then
+        if empty_sphere(id, inst.character, inst.slot) then
+          if diff > 0 and not s then
+            local deltas = {}
+            for _, st in ipairs(STATS) do deltas[st] = add(inst.stats[st] or 0, diff) - (inst.stats[st] or 0) end
+            if write(id, inst, deltas, cfg.target_level) then E.set_flag(k, {id = id, former = diff, deltas = deltas}) end
           end
+        elseif s then
+          local neg = {}
+          for _, st in ipairs(STATS) do neg[st] = -(s.deltas[st] or 0) end
+          if write(id, inst, neg, cfg.target_level - s.former) then E.set_flag(k, nil) end
         end
       end
     end
+    owned[id] = any or nil
   end
-  E.every(E.ms(cfg.poll_ms * 8), scan)
-  W.synth_scan = scan
+  local function scan(full)
+    if W.walking() then return end
+    if full then
+      for _, id in ipairs(all_ids()) do local d = defn(id); if d then handle(id, d) end end
+    else
+      local p = W.player()
+      local eq = p and p.weapon and (p.weapon.item_no or p.weapon.id)
+      if eq then owned[eq] = true end
+      for id in pairs(owned) do local d = defn(id); if d then handle(id, d) end end
+    end
+  end
+  local last_full = -math.huge
+  E.every(E.ms(2000), function()
+    local full = E.frame - last_full >= E.ms(10000)
+    if full and not W.walking() then last_full = E.frame end
+    scan(full)
+  end)
+  W.synth_scan = function() scan(true) end
 end)
 
 -- RS-36: Sword of Zeus banks its Thunder on level-up into Max Attack. Enhanced: Dungeon.cs:1259-1397 (CheckWepLvlUp,
@@ -5563,33 +6437,44 @@ end
 
 E.feature("weapons_zeus", {"weapons.definition_set"}, function(E)
   local last = {}
+  local ELEMS = {"fire", "ice", "thunder", "wind", "holy"}
   local function apply() E.call("weapons.definition_set", {id = SOZ, attack_max = W.zeus_max_attack(E.flag("zeus_thunder", 0))}) end
+  -- Dungeon.cs:1326-1329: thunder (2) -> none (5) when it was the active element, any other element is kept.
+  -- weapons.stats_set recomputes best_elem from the largest element, so the active one is re-applied afterwards.
   local function bank(inst)
     local thunder = inst.elements and inst.elements[3] or 0
-    local stored = math.min(30000, E.flag("zeus_thunder", 0) + thunder)
     local el = copy(inst.elements or {0, 0, 0, 0, 0}); el[3] = 0
-    E.call("weapons.stats_set", {id = SOZ, character = inst.character, slot = inst.slot, elem = el})
-    -- Enhanced: HUD element thunder (2) becomes none (5) when it was the weapon's active element.
-    if inst.equipped and E.has("weapons.element_set") and W.element_of and W.element_of(inst.character, inst.slot) == "thunder" then
-      E.call("weapons.element_set", {element = "none"})
-      W.set_element(inst.character, inst.slot, "none")
+    local active = W.best_elem_name(inst) or (W.element_of and W.element_of(inst.character, inst.slot))
+    if not E.call("weapons.stats_set", {id = SOZ, character = inst.character, slot = inst.slot, elem = el}) then return false end
+    E.set_flag("zeus_thunder", math.min(30000, E.flag("zeus_thunder", 0) + thunder))
+    if inst.equipped and E.has("weapons.element_set") then
+      local want = active
+      if want == "thunder" then want = "none" end
+      if want then
+        if E.call("weapons.element_set", {element = want}) and W.set_element then W.set_element(inst.character, inst.slot, want) end
+      end
     end
-    E.set_flag("zeus_thunder", stored)
     apply()
+    return true
   end
-  local function check()
+  local function check(baseline_only)
     local d = defn(SOZ)
     for _, inst in ipairs(d and d.instances or {}) do
       local k = inst.character .. ":" .. inst.slot
-      if last[k] ~= nil and inst.level > last[k] then bank(inst) end
+      if not baseline_only and last[k] ~= nil and inst.level > last[k] then
+        if not bank(inst) then goto continue end   -- failed write: nothing banked, the next check retries
+      end
       last[k] = inst.level
+      ::continue::
     end
   end
-  W.zeus_check = check
-  E.on("game.weapon.upgraded", check)
-  E.on("game.save.loaded", apply)
-  E.on("game.scene.entered", function(ev) if ev.scene_id ~= "title" then apply(); check() end end)
-  E.every(E.ms(1000), check)
+  W.zeus_check = function() check(false) end
+  E.on("game.weapon.upgraded", function() check(false) end)
+  -- Another save (or the title) must never count as a level-up (Dungeon.cs compares only inside the level-up menus):
+  -- the starting levels are read right at the load, not at the first poll.
+  W.on_state_loaded(function() last = {}; apply(); check(true) end)
+  E.on("game.scene.entered", function(ev) if ev.scene_id ~= "title" then apply(); check(false) end end)
+  E.every(E.ms(1000), function() check(false) end)
 end)
 
 end
@@ -5600,8 +6485,10 @@ do
 -- only elements the weapon holds (> 0) are eligible, None always (Ruby skips None). Up goes back, Down forward.
 -- Engine: weapons.element_set (E12; also refreshes visuals incl. Ruby's orbs, replacing CheckElements/0x21F10018),
 -- input.bind/consume, world.get, player.state (motion gate), weapons.get. Popup text: E.data.popups.element_changed.
--- Deviations: the HUD element byte cannot be read, so the current element is tracked per weapon (starting from the
--- strongest element, none if it has none); Osmond's byte 0x21DC4520 (Dayuppy.cs:586) has no op, so Osmond may pick None.
+-- Deviations: the HUD element byte (WEAPON_HAVE.best_elem) is read when the engine reports it (inst.best_elem /
+-- inst.active_element or player.weapon.*); until then the current element is tracked per weapon (starting from the
+-- strongest element, none if it has none). The tracker is kept across floors and cleared on a save load or the title
+-- only. Osmond's byte 0x21DC4520 (Dayuppy.cs:586) has no op, so Osmond may pick None.
 
 local W = E.wx
 local NAMES = {[0] = "Fire", [1] = "Ice", [2] = "Thunder", [3] = "Wind", [4] = "Holy", [5] = "None"}
@@ -5652,6 +6539,8 @@ E.feature("weapons_element", {"weapons.element_set", "input.bind", "input.consum
     end
     if not inst then return end
     local key = inst.character .. ":" .. inst.slot
+    local real = W.best_elem_name(inst) or W.best_elem_name(p.weapon)
+    if real then cur[key] = real end
     if not cur[key] then
       local best, bv = 6, 0
       for i, v in ipairs(inst.elements or {}) do if v > bv then best, bv = i, v end end
@@ -5674,7 +6563,7 @@ E.feature("weapons_element", {"weapons.element_set", "input.bind", "input.consum
     local d = E.call("input.consume", {id = "elem_down"})
     if u and u.pressed then try("up") elseif d and d.pressed then try("down") end
   end)
-  E.on("game.scene.entered", function() cur = {} end)
+  W.on_state_loaded(function() cur = {} end)
 end)
 
 end
