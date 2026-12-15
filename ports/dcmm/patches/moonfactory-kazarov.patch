@@ -64,7 +64,7 @@ index 3a686a9..09ec1d1 100644
  // Restores the default bindings and mouse settings.
  void InputResetBindings();
  
-@@ -193,6 +206,10 @@ struct InputMenuMouse {
+@@ -193,3 +206,7 @@ struct InputMenuMouse {
  // longer press pad 0's bound buttons or turn its stick. Capture works as ever.
  void InputSetMenuMouse(bool on);
  
@@ -72,9 +72,6 @@ index 3a686a9..09ec1d1 100644
 +// and mode 2 leaves the existing camera-zoom behavior in control.
 +void InputSetWheelMode(int mode);
 +
- void InputSetMenuNavigation(bool on);
- 
- // Whether movement keys may also navigate D-pad-only screens (on by default).
 diff --git a/tools/kazarov/include/platform/window.hpp b/tools/kazarov/include/platform/window.hpp
 index 0dc8a9c..e51ee5e 100644
 --- a/tools/kazarov/include/platform/window.hpp

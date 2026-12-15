@@ -1074,8 +1074,7 @@ diff --git a/port/include/game/editpartsinfo.hpp b/port/include/game/editpartsin
 index ba99c2cc..96fcc720 100644
 --- a/port/include/game/editpartsinfo.hpp
 +++ b/port/include/game/editpartsinfo.hpp
-@@ -13,6 +13,17 @@
- #include "dataalloc.hpp"
+@@ -14,5 +14,16 @@
  #include "objanime.hpp"
  
 +/* Georama plots: retail has 24; the PC port appends a range for mod pieces. */
@@ -6012,17 +6011,13 @@ diff --git a/port/src/app/gameloop.cpp b/port/src/app/gameloop.cpp
 index 9ce7bda0..7c8d2cfd 100644
 --- a/port/src/app/gameloop.cpp
 +++ b/port/src/app/gameloop.cpp
-@@ -9,6 +9,7 @@
+@@ -9,4 +9,5 @@
  #include <cstring>
  #include <format>
  #include <memory>
 +#include <optional>
  #include <print>
- #include <string_view>
- #include <utility>
-@@ -24,11 +25,14 @@
- #include "dataread.hpp"
- #include "dataset.hpp"
+@@ -26,9 +27,12 @@
  #include "dngstatusdata.hpp"
 +#include "doorway_view.hpp"
  #include "dun/gameloop.hpp"
@@ -6035,8 +6030,7 @@ index 9ce7bda0..7c8d2cfd 100644
  #include "gamemode.hpp"
  #include "gamepad.hpp"
  #include "hot_reload.hpp"
-@@ -42,6 +46,11 @@
- #include "memorycardaccess.hpp"
+@@ -43,5 +47,10 @@
  #include "menu_save.hpp"
  #include "mglib.hpp"
 +#include "moonmod/chronicle_adapter.hpp"
@@ -6077,7 +6071,7 @@ index 9ce7bda0..7c8d2cfd 100644
                  if (weapon.item_no == item) {
                      return true;
                  }
-@@ -186,15 +205,38 @@ void GiveOnArrival() {
+@@ -186,6 +205,18 @@ void GiveOnArrival() {
      static int last_mode = -1;
      bool       arrived = mode != last_mode && (mode == GAME_MODE_EDIT || mode == GAME_MODE_DUNGEON);
      last_mode = mode;
@@ -6097,6 +6091,9 @@ index 9ce7bda0..7c8d2cfd 100644
 +        pEditGround->parts_info != &EditPartsInfo) {
          return;
      }
+@@ -190,7 +221,12 @@ void GiveOnArrival() {
+         return;
+     }
 -    CDngStatusData &status = *SaveData->GetDngStatus();
 -    for (int item : g_give) {
 -        if (!Holds(status, item)) {
@@ -6111,11 +6108,15 @@ index 9ce7bda0..7c8d2cfd 100644
 +            plot->parts_no != part_id) {
 +            continue;
          }
+@@ -196,2 +232,7 @@ void GiveOnArrival() {
+         }
 +        plot->stock = std::max(plot->stock, plot->placed + g_georama_stock_grant->available_count);
 +        saved_plot->stock = static_cast<s16>(std::clamp(plot->stock, 0, 32767));
 +        ++granted_parts;
 +        std::fprintf(stderr, "MOONFACTORY_TEST_GEORAMA_STOCK_READY|%d|%d|%d\n",
 +                     g_georama_stock_grant->town_id, part_id, plot->stock - plot->placed);
+     }
+@@ -197,4 +238,5 @@ void GiveOnArrival() {
      }
 +    g_georama_stock_grant->applied = granted_parts > 0;
  }
@@ -6164,10 +6165,7 @@ index 9ce7bda0..7c8d2cfd 100644
  void StartNewGame() {
      auto names = std::make_unique<std::array<char, 64>[]>(6);
      for (int i = 0; i < 6; ++i) {
-@@ -358,6 +422,8 @@ void LoadDrawEnv() {
- 
- // What the developer menu's choice (and the dungeon loader's) leaves behind.
- void ApplyJump() {
+@@ -361,3 +425,5 @@ void LoadDrawEnv() {
 +    // A developer jump can land in a town without a map jump; a sandbox session must not run there.
 +    moonmod::EndChronicleSandboxInPlace("developer_jump");
      OldMapNo = -1;
@@ -6215,7 +6213,7 @@ index 9ce7bda0..7c8d2cfd 100644
              if (result == 4) {
                  MapJump(801, -1);
              }
-@@ -661,6 +741,36 @@ bool GameSetGive(const char *list) {
+@@ -661,3 +741,33 @@ bool GameSetGive(const char *list) {
      return !g_give.empty();
  }
  
@@ -6249,11 +6247,7 @@ index 9ce7bda0..7c8d2cfd 100644
 +    return true;
 +}
 +
- bool GameSetJump(const char *spec) {
-     std::string_view text = spec;
-     // room:gedit/<e01..e05 | s01..>/in/<room>/<file without .scn>: that town (or sub map), then straight into the room
-@@ -688,6 +798,19 @@ bool GameSetJump(const char *spec) {
-     std::string_view number = name.size() < text.size() ? text.substr(name.size() + 1) : std::string_view();
+@@ -689,5 +799,18 @@ bool GameSetJump(const char *spec) {
      Jump             jump;
      jump.set = true;
 +    // MoonMod: house:<interior>[@<event>] (house:i01h01, Toan's house): its town, then into the house (SetDevHouseJump)
@@ -6309,10 +6303,7 @@ index 9ce7bda0..7c8d2cfd 100644
          GameLoadTraceCheckpoint("loading_card_started");
          GamePad.StopVibration();
          if (DebugMode) {
-@@ -965,7 +1102,28 @@ int RunGame([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
-         } else {
-             g_resume_floor = -1;
-         }
+@@ -968,4 +1105,25 @@ int RunGame([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 +        const char *scene_id = "other";
 +        switch (mode) {
 +            case GAME_MODE_TITLE:
@@ -6350,8 +6341,7 @@ index 9ce7bda0..7c8d2cfd 100644
          MGInitVSyncCallBack(PlayTimeCount);
          LoadDrawEnv();
          ClockSyncV();
-@@ -1011,6 +1174,7 @@ int RunGame([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
- 
+@@ -1012,5 +1175,6 @@ int RunGame([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
              result = ModeLoop(skip_title);
              GameApplyLoopResult(old_main_mode, result);
 +            result = GameLoopResultWithPendingMapJump(result);
@@ -11261,14 +11251,11 @@ diff --git a/port/src/game/clsmes.cpp b/port/src/game/clsmes.cpp
 index 5a2b29d6..5578beec 100644
 --- a/port/src/game/clsmes.cpp
 +++ b/port/src/game/clsmes.cpp
-@@ -21,6 +21,7 @@
+@@ -21,3 +21,4 @@
  #include <vector>
  
  #include "character.hpp"
 +#include "mod_atla.hpp"
- #include "editpartsdata.hpp"
- #include "editpartsinfo.hpp"
- #include "gameutil.hpp"
 @@ -42,6 +43,7 @@
  #include "text/text_shadow.hpp"
  #include "text/textwipe.hpp"
@@ -11983,10 +11970,12 @@ diff --git a/port/src/game/dngstatusdata.cpp b/port/src/game/dngstatusdata.cpp
 index f708584c..fdab8576 100644
 --- a/port/src/game/dngstatusdata.cpp
 +++ b/port/src/game/dngstatusdata.cpp
-@@ -1,14 +1,19 @@
+@@ -1,3 +1,4 @@
 +#include <cmath>
  #include <algorithm>
  #include <array>
+ #include <cstdio>
+@@ -3,6 +4,8 @@
  #include <cstdio>
  #include <cstdlib>
  
@@ -11995,8 +11984,7 @@ index f708584c..fdab8576 100644
  #include "dngstatusdata.hpp"
  #include "dun/gameloop.hpp"
  #include "itemdata.hpp"
- #include "menu_dungeon.hpp"
- #include "menu_inventory.hpp"
+@@ -11,4 +14,6 @@
  #include "userstatus.hpp"
 +#include "playable_chara.hpp"
 +#include "moonmod/game_hooks.hpp"
@@ -12095,15 +12083,12 @@ index f708584c..fdab8576 100644
      if (0.0f == ratio) {
          this->hp[chara_no] = static_cast<s16>(this->hp[chara_no] + amount);
  
-@@ -497,6 +538,8 @@ void CUserStatus::Step(int mode) {
+@@ -497,3 +538,5 @@ void CUserStatus::Step(int mode) {
                  drain *= 2.0f;
              }
  
 +            drain *= moonmod::ChroniclePlayerThirstDrainScale(); // MoonMod player.tuning_set
 +
-             water -= drain;
- 
-             if (water <= 0.0f) {
 @@ -515,7 +558,7 @@ void CUserStatus::Step(int mode) {
          }
      }
@@ -13009,12 +12994,10 @@ diff --git a/port/src/game/dun/gameloop.cpp b/port/src/game/dun/gameloop.cpp
 index 0e33bf79..56259034 100644
 --- a/port/src/game/dun/gameloop.cpp
 +++ b/port/src/game/dun/gameloop.cpp
-@@ -1,3 +1,5 @@
+@@ -1 +1,3 @@
 +#include "doorway_view.hpp"
 +#include "app/gameloop.hpp"
  #include "dun/gameloop.hpp"
- 
- #include <libvu0.h>
 @@ -16,6 +18,7 @@
  #include <print>
  #include <string>
@@ -13031,8 +13014,7 @@ index 0e33bf79..56259034 100644
  #include "clothread.hpp"
  #include "clsmes.hpp"
  #include "collision.hpp"
-@@ -33,12 +37,17 @@
- #include "dataread.hpp"
+@@ -34,3 +38,7 @@
  #include "dataset.hpp"
  #include "debugfont.hpp"
 +#include "dodge_run.hpp"
@@ -13040,8 +13022,7 @@ index 0e33bf79..56259034 100644
 +#include "guard_rules.hpp"
 +#include "gear.hpp"
  #include "dispctrl.hpp"
- #include "dngmessageman.hpp"
- #include "dngstatusdata.hpp"
+@@ -39,6 +47,7 @@
  #include "dranmapfield.hpp"
  #include "dungeonparts.hpp"
  #include "dungeoneventman.hpp"
@@ -13279,10 +13260,7 @@ index 0e33bf79..56259034 100644
  void GameInit() {
      int         size = 0;
      std::string name;
-@@ -1293,12 +1467,18 @@ void GameInit() {
-     BtAllDrawFlag = 0;
-     selectMapNo = main_select_menu_no;
-     UserStatus = SaveData->GetDngStatus();
+@@ -1296,9 +1470,15 @@ void GameInit() {
 +    // MoonMod (L3): walked back in through the town's door onto the floor that was left there, it is gone back to
 +    const int world = moonmod::ChronicleConnectedWorld(MapNo);
 +    if (DoorwayEnteringKept(MapNo) && UserStatus->cur_floor == 0 && ResumeDataWorld(world)) {
@@ -13374,11 +13352,14 @@ index 0e33bf79..56259034 100644
  
      LoadData();
      LoadStartLogo(selectMapNo);
-@@ -1834,9 +1990,11 @@ void GameInit() {
+@@ -1834,5 +1990,6 @@ void GameInit() {
  }
  
  int GameLoop() {
 +    MoonModCoopEventsPoll(); // MoonMod co-op: doors opened by one player open for all
+     switch (BtGameModeFlag) {
+         case BT_GAME_MODE_PLAY:
+@@ -1837,6 +1994,7 @@ void GameInit() {
      switch (BtGameModeFlag) {
          case BT_GAME_MODE_PLAY:
 -            DunMoveChara();
@@ -13407,7 +13388,7 @@ index 0e33bf79..56259034 100644
      if (CMonUnitHyde == 0 && BtEventMode == 0) {
          NowMonstorUnit->DrawShadowMonstor();
      }
-@@ -2112,11 +2274,17 @@ void Draw_MainUnit() {
+@@ -2112,7 +2274,8 @@ void Draw_MainUnit() {
      CharaMain.TextureAnime(0x11);
      CharaMain.Draw();
  
@@ -13417,6 +13398,7 @@ index 0e33bf79..56259034 100644
          TexManager.ReloadTexture(Vif1Packet, 0x1D);
          NowWeapon->Draw();
      }
+@@ -2119,4 +2282,9 @@ void Draw_MainUnit() {
  
 +    MoonModCompanionDraw(false);
 +    MoonModNpcDraw(false);
@@ -13693,12 +13675,15 @@ index 0e33bf79..56259034 100644
                  OzumondShotEffect.Draw();
                  OzumondFire.Draw();
              }
-@@ -2542,14 +2884,26 @@ void DunMainDraw() {
+@@ -2542,6 +2884,7 @@ void DunMainDraw() {
              CWeaponFx.Draw();
              CRunFx__2.Step();
              CRunFx__2.Draw();
 +            if (NowDngMap == &MainDungeonMap) SmokeGatesDraw(CharaMain.pos, MainDungeonMap.map_seed); // MoonMod: smoke gates
              MGSetGsALPHA(nullptr);
+             MGSetGsZBUF(nullptr);
+         }
+@@ -2546,3 +2889,14 @@ void DunMainDraw() {
              MGSetGsZBUF(nullptr);
          }
  
@@ -13713,6 +13698,7 @@ index 0e33bf79..56259034 100644
 +        }
 +#endif
 +
+@@ -2549,7 +2903,7 @@ void DunMainDraw() {
          if (rogoSwitch2 == 1 && BtEventInfo.floor_title_off == 0) {
              TEX_Floor1 = TexManager.GetTexture(floor_name, -1);
              TexManager.ReloadTexture(Vif1Packet, 8);
@@ -13721,7 +13707,7 @@ index 0e33bf79..56259034 100644
          }
  
          TexManager.ReloadTexture(Vif1Packet, 2);
-@@ -2579,17 +2933,23 @@ void DunMainDraw() {
+@@ -2579,16 +2933,22 @@ void DunMainDraw() {
              sceVu0FVECTOR map_pos;
              sceVu0FVECTOR map_rot;
  
@@ -13749,7 +13735,6 @@ index 0e33bf79..56259034 100644
 +        topStatusInfo(rogoY3, itemNowSel, shown_floor);
          BtStatusErrDraw(rogoY3);
          gfx::SetUiAnchor({});
- 
 @@ -2601,6 +2961,12 @@ void DunMainDraw() {
              TexManager.ReloadTexture(Vif1Packet, 7);
              set2DSprite(Vif1Packet, NamedTexture("pause"), CRect_i_(0x100, 0xCC, 0x80, 0x28), 0, 0);
@@ -13901,16 +13886,14 @@ index 0e33bf79..56259034 100644
              CharaMain.motion_type.state.look_frame = static_cast<CFrameVu1 *>(CharaFrame->SearchFrame("jnt2_1"));
              sceVu0CopyVector(CharaMain.motion_type.state.look_position, BtActStatus.target_position);
              CharaMain.motion_type.state.look_at = true;
-@@ -2805,18 +3238,26 @@ void motionDrive() {
+@@ -2805,3 +3238,6 @@ void motionDrive() {
              CharaMain.motion_type.state.look_at = false;
          }
  
 +#ifdef PORT
 +        MoonModTuneSwingMotion();
 +#endif
-         CharaMain.Step();
- 
-         if (chara == CHARA_XIAO) {
+@@ -2811,6 +3247,11 @@ void motionDrive() {
              NowWeapon->Step();
          }
  
@@ -13921,6 +13904,8 @@ index 0e33bf79..56259034 100644
 +
          if (BtActStatus.shadow_visible != 0) {
              CharaMain.ShadowStep();
+         }
+@@ -2816,7 +3257,7 @@ void motionDrive() {
          }
      }
  
@@ -14078,8 +14063,7 @@ index 0e33bf79..56259034 100644
          effects[i].Initialize();
      }
  
-@@ -3304,6 +3733,12 @@ void BtLoadMonstor(int ura) {
-     const BT_ENEMY_FLOOR &layout = floors[UserStatus->cur_floor];
+@@ -3305,5 +3734,11 @@ void BtLoadMonstor(int ura) {
      int                   count = 0;
  
 +    // MoonMod (dungeons.set_zones source_floor): a floor whose zones come from several floors loads all their monsters.
@@ -14409,26 +14393,28 @@ index 0e33bf79..56259034 100644
  
              if (StatusErrCheck(AILMENT_STAMINA) != 0) {
                  guard *= 2;
-@@ -3916,51 +4469,35 @@ int BtCheckDamageProc() {
-             }
- 
-             if ((hit->flags & 0x100) && roll < 0x41) {
+@@ -3919,4 +4472,2 @@ int BtCheckDamageProc() {
 -                int slot = static_cast<CDngStatusData *>(UserStatus)->CheckActItemSlot(ITEM_ANTI_FREEZE_AMULET);
 -
 -                if (slot == -1) {
 +                if (!AmuletGuards(ITEM_ANTI_FREEZE_AMULET)) {
+                     BtSetStatusErr(AILMENT_FREEZE);
+@@ -3922,6 +4473,4 @@ int BtCheckDamageProc() {
                      BtSetStatusErr(AILMENT_FREEZE);
 -                } else {
 -                    SpendQuickItem(slot, ITEM_ANTI_FREEZE_AMULET);
                  }
              }
  
-             if ((hit->flags & 0x200) && roll < 0x41 && (UserStatus->ailments[static_cast<int>(UserStatus->cur_chara)] & AILMENT_POISON) == 0) {
+@@ -3929,6 +4478,4 @@ int BtCheckDamageProc() {
 -                int slot = static_cast<CDngStatusData *>(UserStatus)->CheckActItemSlot(ITEM_ANTIDOTE_AMULET);
 -
 -                if (slot == -1) {
 +                if (!AmuletGuards(ITEM_ANTIDOTE_AMULET)) {
                      BtSetStatusErr(AILMENT_POISON);
+                     DngMessMan.message = 0xBB;
+                     DngMessMan.timer = 0xB4;
+@@ -3933,8 +4480,6 @@ int BtCheckDamageProc() {
                      DngMessMan.message = 0xBB;
                      DngMessMan.timer = 0xB4;
                      DngMessMan.steev_window = false;
@@ -14437,12 +14423,15 @@ index 0e33bf79..56259034 100644
                  }
              }
  
-             if ((hit->flags & 0x400) && roll < 0x41 && (UserStatus->ailments[static_cast<int>(UserStatus->cur_chara)] & AILMENT_CURSE) == 0) {
+@@ -3942,6 +4487,4 @@ int BtCheckDamageProc() {
 -                int slot = static_cast<CDngStatusData *>(UserStatus)->CheckActItemSlot(ITEM_ANTICURSEAMULET);
 -
 -                if (slot == -1) {
 +                if (!AmuletGuards(ITEM_ANTICURSEAMULET)) {
                      BtSetStatusErr(AILMENT_CURSE);
+                     DngMessMan.message = 0xB9;
+                     DngMessMan.timer = 0xB4;
+@@ -3946,8 +4489,6 @@ int BtCheckDamageProc() {
                      DngMessMan.message = 0xB9;
                      DngMessMan.timer = 0xB4;
                      DngMessMan.steev_window = false;
@@ -14451,12 +14440,15 @@ index 0e33bf79..56259034 100644
                  }
              }
  
-             if ((hit->flags & 0x800) && roll < 0x41 && (UserStatus->ailments[static_cast<int>(UserStatus->cur_chara)] & AILMENT_GOO) == 0) {
+@@ -3955,6 +4496,4 @@ int BtCheckDamageProc() {
 -                int slot = static_cast<CDngStatusData *>(UserStatus)->CheckActItemSlot(ITEM_ANTIGOO_AMULET);
 -
 -                if (slot == -1) {
 +                if (!AmuletGuards(ITEM_ANTIGOO_AMULET)) {
                      BtSetStatusErr(AILMENT_GOO);
+                     DngMessMan.message = 0xBA;
+                     DngMessMan.timer = 0xB4;
+@@ -3959,8 +4498,6 @@ int BtCheckDamageProc() {
                      DngMessMan.message = 0xBA;
                      DngMessMan.timer = 0xB4;
                      DngMessMan.steev_window = false;
@@ -15140,13 +15132,11 @@ diff --git a/port/src/game/dun/movechara.cpp b/port/src/game/dun/movechara.cpp
 index f0d0e889..c4611d77 100644
 --- a/port/src/game/dun/movechara.cpp
 +++ b/port/src/game/dun/movechara.cpp
-@@ -1,5 +1,6 @@
+@@ -1,3 +1,4 @@
  // DunMoveChara, split from dun/gameloop.cpp for size.
  
 +#include "mod_atla.hpp"
  #include "dun/gameloop.hpp"
- 
- #include <libvu0.h>
 @@ -9,6 +10,7 @@
  #include <cstdio>
  #include <cstdlib>
@@ -15199,8 +15189,7 @@ index f0d0e889..c4611d77 100644
  void DeleteItemModel(int slot) {
      if (activeItem.model[slot] != -1) {
          activeItem.models->DeleteModel(activeItem.model[slot]);
-@@ -112,6 +130,15 @@ void DeleteItemModel(int slot) {
- 
+@@ -113,5 +131,14 @@ void DeleteItemModel(int slot) {
  } // namespace
  
 +void MoonModRequestFirstPersonToggle() {
@@ -15653,7 +15642,7 @@ index f0d0e889..c4611d77 100644
                                                                          NowCamera__3->AddAngle(-0.034906585f);
                                                                      }
  
-@@ -1455,14 +1560,18 @@ void DunMoveChara() {
+@@ -1455,7 +1560,8 @@ void DunMoveChara() {
                                                                      }
                                                                  }
  
@@ -15663,6 +15652,7 @@ index f0d0e889..c4611d77 100644
                                                                      sceVu0FMATRIX look;
  
                                                                      CharaFrame->GetLWMatrix(look);
+@@ -1462,7 +1568,10 @@ void DunMoveChara() {
                                                                      NowCamera__3->SetAngle(atan2f(look[2][0], look[2][2]) - PI_D);
                                                                  }
  
@@ -15781,7 +15771,7 @@ index f0d0e889..c4611d77 100644
                      BtMiniItemSelect();
                      gameTask = GAME_TASK_SCRIPT_ITEM_SELECT;
                      break;
-@@ -1662,11 +1792,24 @@ void DunMoveChara() {
+@@ -1662,7 +1792,14 @@ void DunMoveChara() {
                      break;
                  case BT_REQUEST_ENTRANCE_WINDOW:
                      BtEventInfo.request = BT_REQUEST_NONE;
@@ -15795,6 +15785,9 @@ index f0d0e889..c4611d77 100644
 +                        InitDunEnterMenu(0x17, selectMapNo, resume);
 +                    }
                      BtGameModeFlag = BT_GAME_MODE_ENTRANCE_MENU;
+                     break;
+                 case BT_REQUEST_ESCAPE_WINDOW:
+@@ -1667,6 +1804,12 @@ void DunMoveChara() {
                      break;
                  case BT_REQUEST_ESCAPE_WINDOW:
                      BtEventInfo.request = BT_REQUEST_NONE;
@@ -15870,7 +15863,7 @@ index f0d0e889..c4611d77 100644
                  unit->script[i] = &MonstorScriptBuffer[i];
              }
  
-@@ -1953,6 +2096,18 @@ void DunMoveChara() {
+@@ -1953,3 +2096,15 @@ void DunMoveChara() {
              gameTask = GAME_TASK_PLAY;
              break;
          }
@@ -15886,9 +15879,6 @@ index f0d0e889..c4611d77 100644
 +        case GAME_TASK_MOD_MENU:
 +            if (MoonModMenuStep()) gameTask = GAME_TASK_PLAY;
 +            break;
-         case GAME_TASK_PAUSE:
-             if (GamePad.Down(PAD_START) != 0) {
-                 driveStepHold = 0;
 @@ -2097,7 +2252,7 @@ void DunMoveChara() {
                  sceVu0FVECTOR before;
                  sceVu0CopyVector(before, pos);
@@ -16970,7 +16960,7 @@ index d84b3a67..688da9ad 100644
                  }
              }
  
-@@ -474,8 +512,62 @@ void CDungeonMap::DrawMap(CCameraFollow *camera, CFrameVu1 * /*player*/) {
+@@ -474,3 +512,52 @@ void CDungeonMap::DrawMap(CCameraFollow *camera, CFrameVu1 * /*player*/) {
                  MGSetAmbient(ambient);
              }
  
@@ -17023,7 +17013,7 @@ index d84b3a67..688da9ad 100644
 +                }
 +            }
 +
-             part.Draw();
+@@ -478,4 +565,9 @@ void CDungeonMap::DrawMap(CCameraFollow *camera, CFrameVu1 * /*player*/) {
  
 +            for (const SavedTint &saved : shortcut_saved) {
 +                saved.frame->attr.use_color = saved.use_color;
@@ -17033,9 +17023,7 @@ index d84b3a67..688da9ad 100644
              if (selectMapNo != DUNGEON_MOON_SEA && UserStatus->cur_georama == 4) {
                  MGSetAmbient(old_ambient);
              }
-@@ -589,6 +681,75 @@ void CDungeonMap::DrawDummyModel(CCamera *camera) {
- }
- 
+@@ -591,4 +683,73 @@ void CDungeonMap::DrawDummyModel(CCamera *camera) {
  void CDungeonMap::DrawMiniMap(float *pos, float angle) {
 +    // game.aerial_map draws the live floor from above; the tile map below is its fallback.
 +    if (DungeonAerialDrawMiniMap(this, pos, angle)) {
@@ -17254,7 +17242,7 @@ index d84b3a67..688da9ad 100644
          show = this->mask[cell];
  
          if (BtEquipMasuisyou == 1) {
-@@ -709,25 +913,27 @@ void CDungeonMap::DrawMiniMap(float *pos, float angle) {
+@@ -709,24 +913,26 @@ void CDungeonMap::DrawMiniMap(float *pos, float angle) {
              trap_src.y = 112;
              trap_src.width = 8;
              trap_src.height = 8;
@@ -17290,7 +17278,6 @@ index d84b3a67..688da9ad 100644
 +        if (cell<0 || cell>=DNG_CELLS) continue;
          show = this->mask[cell];
  
-         if (BtEquipMasuisyou == 1) {
 @@ -739,25 +945,27 @@ void CDungeonMap::DrawMiniMap(float *pos, float angle) {
              box_src.y = 96;
              box_src.width = 8;
@@ -18679,7 +18666,7 @@ index d84b3a67..688da9ad 100644
  
                  if (item_no != -1) {
                      int trap_no = static_cast<int>((6.0f * static_cast<float>(rand())) / 2147483648.0f);
-@@ -2423,11 +3097,12 @@ void CDungeonMap::buildEventData(int floor_no, int enabled, int place_atla) {
+@@ -2423,7 +3097,8 @@ void CDungeonMap::buildEventData(int floor_no, int enabled, int place_atla) {
                          trap_no = 1;
                      }
  
@@ -18688,6 +18675,9 @@ index d84b3a67..688da9ad 100644
 +                    if (this->SetTreasureBox(box_pos, item_no, TREASURE_BOX_LARGE, trap_no) >= 0) {
 +                        object_count++;
 +                    }
+                 }
+             } else {
+@@ -2428,6 +3103,6 @@ void CDungeonMap::buildEventData(int floor_no, int enabled, int place_atla) {
                  }
              } else {
 -                int item_no = PresetSmallItemNo_Get(selectMapNo, floor_no, special, 1);
@@ -18716,7 +18706,7 @@ index d84b3a67..688da9ad 100644
              valid = 1;
  
              if (this->CheckTreasureBox(object_pos, 20.0f) == 0) {
-@@ -2472,12 +3148,51 @@ void CDungeonMap::buildEventData(int floor_no, int enabled, int place_atla) {
+@@ -2472,3 +3148,42 @@ void CDungeonMap::buildEventData(int floor_no, int enabled, int place_atla) {
          }
      }
  
@@ -18759,8 +18749,7 @@ index d84b3a67..688da9ad 100644
 +        place_atla = 0;
 +    }
 +
-     if (place_atla != 0) {
-         object_count = 0;
+@@ -2477,7 +3192,7 @@ void CDungeonMap::buildEventData(int floor_no, int enabled, int place_atla) {
          int atra_count = BtAtraFloorCyoice(selectMapNo, floor_no, atra_no);
  
          while (object_count < atra_count) {
@@ -19849,10 +19838,7 @@ index d84b3a67..688da9ad 100644
                  PlaceKeyPart(*this, list, MAP_PARTS_KEY_OSMOND);
              }
  
-@@ -3228,7 +4498,16 @@ int CDungeonMap::SetCharaDoor(int chara_no) {
-     }
- }
- 
+@@ -3231,4 +4501,13 @@ int CDungeonMap::SetCharaDoor(int chara_no) {
 +// How many times the floor being built has been built again because it couldn't be crossed (MoonMod).
 +int floorRebuilds = 0;
 +
@@ -19866,7 +19852,7 @@ index d84b3a67..688da9ad 100644
      int w;
      int h;
      int j;
-@@ -3243,18 +4522,46 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+@@ -3243,3 +4522,24 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
      int near_no;
      int near_dist;
  
@@ -19891,9 +19877,7 @@ index d84b3a67..688da9ad 100644
 +        room_max = std::min(room_max, DNG_ROOM_MAX - 1);
 +    }
 +
-     // A floor that is built for the first time picks the seed it is built from.
-     if (first_build != 0) {
-         this->map_seed = static_cast<int>(static_cast<float>(rand()) / 100000.0f);
+@@ -3249,2 +4549,8 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
 +        // Test hook: rebuild a reported floor exactly.
 +        if (const char *forced = std::getenv("DC_MAZE_SEED"); forced != nullptr && *forced != '\0' && floorRebuilds == 0) {
 +            this->map_seed = std::atoi(forced);
@@ -19902,11 +19886,19 @@ index d84b3a67..688da9ad 100644
 +        if (DngNextSeed >= 0 && floorRebuilds == 0) this->map_seed = DngNextSeed;
          srand(this->map_seed);
      }
+@@ -3249,3 +4555,4 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+         srand(this->map_seed);
+     }
 +    DngNextSeed = -1;
+ 
+@@ -3251,5 +4558,5 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
  
 -    for (i = 0; i < 48; i++) {
 +    for (i = 0; i < DNG_EVENT_MAX; i++) {
          this->events[i].kind = DNG_EVENT_NONE;
+         this->events[i].reset_flag = 0;
+     }
+@@ -3254,7 +4561,7 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
          this->events[i].reset_flag = 0;
      }
  
@@ -19915,7 +19907,7 @@ index d84b3a67..688da9ad 100644
          this->boxes[i].used = 0;
          this->boxes[i].lid_angle = 0;
          this->boxes[i].trap_no = 0;
-@@ -3272,39 +4579,41 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+@@ -3272,8 +4579,8 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
          this->room_link[i].used = 0;
      }
  
@@ -19928,10 +19920,15 @@ index d84b3a67..688da9ad 100644
 +            buildMapDat[col + row * DNG_GRID].kind = MAP_PARTS_NONE;
 +            buildMapDat[col + row * DNG_GRID].direction = 0;
  
+@@ -3279,5 +4586,5 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+ 
 -            for (j = 0; j < 16; j++) {
 -                buildMapDat[col + row * 20].link[j] = 0;
 +            for (j = 0; j < DNG_ROOM_MAX; j++) {
 +                buildMapDat[col + row * DNG_GRID].link[j] = 0;
+             }
+ 
+@@ -3282,7 +4589,7 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
              }
  
 -            buildMapDat[col + row * 20].content = 0;
@@ -19941,13 +19938,12 @@ index d84b3a67..688da9ad 100644
          }
      }
  
-     // Two rooms have to stand before any other can join to one.
-     roomStackCnt = 0;
-     retry = 0;
+@@ -3292,3 +4599,4 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
 +    if (rest) BuildRestRooms();
  
      while (roomStackCnt < 2 && retry < 0x40) {
          done = 0;
+@@ -3295,10 +4603,10 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
          retry = 0;
  
          while (done == 0) {
@@ -19962,6 +19958,7 @@ index d84b3a67..688da9ad 100644
  
              if (buildRoom(x, y, w, h, roomStackCnt) == 1) {
                  roomStack[roomStackCnt].x = x;
+@@ -3305,6 +4613,7 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
                  roomStack[roomStackCnt].y = y;
                  roomStack[roomStackCnt].width = w;
                  roomStack[roomStackCnt].height = h;
@@ -19969,7 +19966,7 @@ index d84b3a67..688da9ad 100644
                  roomStackCnt++;
                  done = 1;
              } else {
-@@ -3317,29 +4626,44 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+@@ -3317,6 +4626,7 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
          }
      }
  
@@ -19978,10 +19975,15 @@ index d84b3a67..688da9ad 100644
 +    joinRoomRecorded(0, 1);
  
      // Every further room joins to whichever room its middle is nearest to.
+@@ -3321,5 +4631,7 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+ 
+     // Every further room joins to whichever room its middle is nearest to.
 +    // (MoonMod zones: a room goes in its zone's square and joins the nearest room of its own zone; a zone's first room
 +    // waits for JoinZones.)
      while (roomStackCnt <= room_max - 1 && retry < 0x200) {
          done = 0;
+         retry = 0;
+@@ -3325,10 +4637,20 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
          retry = 0;
  
          while (done == 0) {
@@ -20006,12 +20008,15 @@ index d84b3a67..688da9ad 100644
  
              if (buildRoom(x, y, w, h, roomStackCnt) == 1) {
                  roomStack[roomStackCnt].x = x;
+@@ -3335,6 +4657,7 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
                  roomStack[roomStackCnt].y = y;
                  roomStack[roomStackCnt].width = w;
                  roomStack[roomStackCnt].height = h;
 +                roomZone[roomStackCnt] = zone;
                  roomStackCnt++;
                  near_no = -1;
+                 near_dist = 10000;
+@@ -3340,6 +4663,7 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
                  near_dist = 10000;
  
                  for (j = 0; j < roomStackCnt - 1; j++) {
@@ -20028,12 +20033,14 @@ index d84b3a67..688da9ad 100644
                  done = 1;
              } else {
                  retry++;
-@@ -3363,27 +4687,52 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+@@ -3363,5 +4687,5 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
          }
      }
  
 -    setRoomObject();
 +    if (zonesOn && !JoinZones()) zonesFailed = true;
+ 
+@@ -3367,5 +4691,22 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
  
 -    if (first_build != 0) {
 -        setRoomDivid();
@@ -20059,14 +20066,13 @@ index d84b3a67..688da9ad 100644
 +            setRoomDivid();
 +        }
  
+@@ -3371,3 +4712,4 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+ 
 -    setUnderDungeonStart();
 +        setUnderDungeonStart();
 +    }
  
-     if (first_build != 0) {
-         setStair();
-     }
- 
+@@ -3378,4 +4720,11 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
      mapPartsFilter();
 +    // The walk-through exit room (moonmod/dungeonmap_layout.hpp), when it is turned on.
 +    if (first_build != 0) {
@@ -20076,6 +20082,9 @@ index d84b3a67..688da9ad 100644
 +        }
 +    }
  
+     this->room_num = roomStackCnt;
+     std::ranges::copy(roomStack, this->rooms);
+@@ -3380,10 +4729,10 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
      this->room_num = roomStackCnt;
      std::ranges::copy(roomStack, this->rooms);
  
@@ -20090,7 +20099,7 @@ index d84b3a67..688da9ad 100644
          }
      }
  
-@@ -3391,14 +4740,20 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+@@ -3391,7 +4740,9 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
          this->buildDummyModel();
      }
  
@@ -20101,8 +20110,16 @@ index d84b3a67..688da9ad 100644
          this->GetRoomLinkInfo();
      }
  
+@@ -3395,7 +4746,7 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
+         this->GetRoomLinkInfo();
+     }
+ 
 -    if (first_build != 0) {
 +    if (first_build != 0 && !rest) {
+         this->BuildCharaSpecialParts();
+     }
+ 
+@@ -3399,6 +4750,10 @@ void CDungeonMap::buildRandomMap(int room_max, int first_build) {
          this->BuildCharaSpecialParts();
      }
  
@@ -20442,15 +20459,13 @@ diff --git a/port/src/game/ebattle.cpp b/port/src/game/ebattle.cpp
 index 62cd5924..2f34a3a7 100644
 --- a/port/src/game/ebattle.cpp
 +++ b/port/src/game/ebattle.cpp
-@@ -17,6 +17,8 @@
+@@ -17,4 +17,6 @@
  #include "dataread.hpp"
  #include "dataset.hpp"
  #include "ebattle.hpp"
 +
 +#include "moonmod/game_hooks.hpp"
  #include "edit.hpp"
- #include "editground.hpp"
- #include "editloop.hpp"
 @@ -1311,7 +1313,7 @@ void EdEyeCamera(CCamera *camera, CCharacter *character) {
      sceVu0RotMatrixY(rotation, rotation, viewAngleH);
      sceVu0ApplyMatrix(reference, rotation, reference);
@@ -20460,7 +20475,7 @@ index 62cd5924..2f34a3a7 100644
      reference[0] += position[0];
      reference[1] += position[1];
      reference[2] += position[2];
-@@ -2007,7 +2009,9 @@ void EdMoveChara() {
+@@ -2007,4 +2009,6 @@ void EdMoveChara() {
          EdMoveCharaInfo.event_ready = false;
          ED_EVENT_PARAM *param = &EdMoveCharaInfo.param;
  
@@ -20468,10 +20483,7 @@ index 62cd5924..2f34a3a7 100644
 +        // MoonFactory: party.town_ally_rules_set event_points -- a walking ally may not trigger the town's event points.
 +        if (moonmod::ChronicleTownAllyAllows(moonmod::kTownAllyEventPoints) &&
 +            EdGetEvent(points, point_count, param, here, heading, time) != 0) {
-             if (param->kind == ED_EVENT_POINT_ITEM_BOX && PadDown(0x40) != 0 && (viewMode == 0 || interior != 0)) {
-                 int item = param->point->side;
-                 int refused = EdCheckGetItem(item);
-@@ -2034,7 +2038,9 @@ void EdMoveChara() {
+@@ -2034,6 +2038,8 @@ void EdMoveChara() {
                  event_no = param->point->side;
              }
  
@@ -20481,8 +20493,7 @@ index 62cd5924..2f34a3a7 100644
 +                moonmod::ChronicleTownAllyAllows(moonmod::kTownAllyStairs)) {
                  EdEventInfo.draw_exclamation_mark = true;
  
-                 if (PadDown(0x40) != 0 && (interior != 0 || viewMode == 0)) {
-@@ -2050,11 +2056,42 @@ void EdMoveChara() {
+@@ -2050,3 +2056,26 @@ void EdMoveChara() {
              near_villager = -1;
          }
  
@@ -20509,8 +20520,7 @@ index 62cd5924..2f34a3a7 100644
 +            acted = true;
 +        }
 +
-         if (acted == 0 && (viewMode == 0 || interior != 0) && near_villager >= 0 && EdVillagerInfo[near_villager].talk_event_no > 0 && EdVillagerInfo[near_villager].talk_event_level != 0 && EdTalkModeInit(&EdVillager[near_villager], -1) != 0) {
-             event_no = EdVillagerInfo[near_villager].talk_event_no;
+@@ -2055,3 +2084,11 @@ void EdMoveChara() {
              acted = true;
          }
  
@@ -20522,9 +20532,6 @@ index 62cd5924..2f34a3a7 100644
 +            acted = true;
 +        }
 +
-         if (acted == 0 && PadDown(0x40) != 0 && (viewMode == 0 || interior != 0) && key_lock == 0) {
-             if (near_villager >= 0) {
-                 if (EdTalkModeInit(&EdVillager[near_villager], -1) != 0) {
 @@ -2261,6 +2298,7 @@ void EdMoveChara() {
                  EdFishingAngleHelpMEs(FishingGetEsaItemNo());
  
@@ -20680,7 +20687,7 @@ index fb72ed6b..625096b2 100644
  #include "mapparts.hpp"
  #include "mathutil.hpp"
  #include "mds.hpp"
-@@ -88,6 +90,11 @@
+@@ -88,5 +90,10 @@
  #include "vutext.hpp"
  #include "weaponlevelup.hpp"
  #include "wind.hpp"
@@ -20691,7 +20698,6 @@ index fb72ed6b..625096b2 100644
 +#include "moonmod/map_screen.hpp"
  
  namespace dc::game {
- 
 @@ -168,9 +175,31 @@ int start_event_no;
  int          start_system_event;
  int          move_count;
@@ -20772,7 +20778,7 @@ index fb72ed6b..625096b2 100644
      }
  
      EditPartsObjectOnOff();
-@@ -854,6 +896,111 @@ void FormatInto(char (&buffer)[N], std::format_string<Args...> format, Args &&..
+@@ -854,3 +896,108 @@ void FormatInto(char (&buffer)[N], std::format_string<Args...> format, Args &&..
  }
  } // namespace
  
@@ -20881,9 +20887,6 @@ index fb72ed6b..625096b2 100644
 +
 +void EditResume();
 +
- int EditInit(void * /*param*/) {
-     std::string map_path;
-     std::string save_path;
 @@ -897,6 +1044,25 @@ int EditInit(void * /*param*/) {
  
      bgm_play_flag = 0;
@@ -20981,14 +20984,13 @@ index fb72ed6b..625096b2 100644
      EdNPCReadBuffer = reinterpret_cast<u_long128 *>(EdNPCBuffer.base + EdNPCBuffer.used * 16 + (free_quads >> 1) * 16);
      const auto read_address = reinterpret_cast<std::uintptr_t>(EdNPCReadBuffer);
      EdNPCReadBuffer = reinterpret_cast<u_long128 *>(read_address + ((0x40 - (read_address & 0x3F)) & 0x3F));
-@@ -1120,13 +1259,17 @@ int EditInit(void * /*param*/) {
+@@ -1120,4 +1259,4 @@ int EditInit(void * /*param*/) {
      EdCreateVillagerTable(EditMapInfo);
      EdInitVillagerControl();
      EdInitVillagerTable(NowTime, EditMapInfo);
 -    EdLoadMainChara("chara/c01d.chr", "info.cfg", &CharaBuffer);
 +    moonmod::LoadChronicleTownCharacter();
-     sceVu0FVECTOR start_position = {0.0f, 0.0f, 0.0f, 1.0f};
-     sceVu0FVECTOR start_rotation = {0.0f, 0.0f, 0.0f, 0.0f};
+@@ -1126,7 +1265,11 @@ int EditInit(void * /*param*/) {
      sceVu0FVECTOR fade;
      GameMode = ED_MODE_WALK;
      EdGetFadeColor(fade);
@@ -21157,7 +21159,7 @@ index fb72ed6b..625096b2 100644
      if (interior_test != 0) {
          static int             select = 0;
          std::array<char *, 64> menu{};
-@@ -1551,6 +1707,29 @@ int EditLoop() {
+@@ -1551,3 +1707,26 @@ int EditLoop() {
  
              break;
          case ED_MODE_WALK:
@@ -21184,18 +21186,12 @@ index fb72ed6b..625096b2 100644
 +                g_walked_in = false;
 +                moonmod::ChronicleWalkPlaceReady(); // the party stands in the town: the held picture can go
 +            }
-             if (loop_counter > 0) {
-                 TownMouseBegin(&MainCamera, pEditGround, MapNo, GameMode);
-                 if (EdCheckViewMode() == 0) {
-@@ -1825,6 +2004,8 @@ int EditLoop() {
+@@ -1825,3 +2004,5 @@ int EditLoop() {
  
      TownZoomEnd();
      TownMouseApply(NowCamera, pEditGround, MapNo, GameMode);
 +    moonmod::ApplyChronicleTownPartySwitch();
 +    moonmod::ApplyChronicleTownCamera();
- 
-     sceVu0FMATRIX view;
-     sceVu0FVECTOR eye;
 @@ -1832,6 +2013,7 @@ int EditLoop() {
      NowCamera->GetCameraMatrix(view);
      NowCamera->GetPos(eye);
@@ -21288,15 +21284,12 @@ index fb72ed6b..625096b2 100644
          if (EdPauseFlag != 0 || GameMode == ED_MODE_RETURN_MENU_WALK || GameMode == ED_MODE_RETURN_MENU_GEORAMA) {
              CTextureAnime::stop_anime = 1;
          } else {
-@@ -2353,7 +2588,7 @@ void EditMainDraw() {
+@@ -2353,4 +2588,4 @@ void EditMainDraw() {
          if (EdDrawOffMap == 0) {
              const auto sky_base_start = draw_trace.Start();
              if (draw_sky != 0) {
 -                EdDrawSky(NowTime, SkyFrame, SunFrame, SkyBackFrame, NowCamera, EditMapInfo->sky_follow);
 +                EdDrawSky(moonmod::ChronicleClockLightTime(NowTime), SkyFrame, SunFrame, SkyBackFrame, NowCamera, EditMapInfo->sky_follow);
-             }
- 
-             TexManager.ReloadTexture(Vif1Packet, 1);
 @@ -2446,6 +2681,11 @@ void EditMainDraw() {
  
              pEditGround->DrawRipple(0x15);
@@ -21324,10 +21317,7 @@ index fb72ed6b..625096b2 100644
              case ED_MODE_RETURN_MENU_WALK:
              case ED_MODE_MENU_INIT: {
                  const auto step_start = draw_trace.Start();
-@@ -2595,6 +2843,8 @@ void EditMainDraw() {
-                 draw_trace.Finish(GameDrawPhase::CharacterLights, lights_start);
-                 const auto draw_start = draw_trace.Start();
-                 EdDrawCharacter(Chara, detail, 0xA, EdVillager, marks, shadow_on, event);
+@@ -2598,3 +2846,5 @@ void EditMainDraw() {
 +                MoonModAvatarsStep();      // MoonMod co-op: the other players walking in this town
 +                MoonModAvatarsDraw(false);
                  draw_trace.Finish(GameDrawPhase::CharacterDraw, draw_start);
@@ -21426,7 +21416,7 @@ index fb72ed6b..625096b2 100644
      if (EdMoveCharaInfo.system_event_no > 0) {
          RunSystemEvent(EdMoveCharaInfo.system_event_no, &MainCamera);
      } else if (EdMoveCharaInfo.event_no > 0) {
-@@ -3940,12 +4228,24 @@ void MoveChara() {
+@@ -3940,8 +4228,17 @@ void MoveChara() {
  
          if (param->kind == ED_EVENT_POINT_DOOR) {
              if (std::string_view(param->point->destination) == "dungeon") {
@@ -21443,6 +21433,10 @@ index fb72ed6b..625096b2 100644
 +                }
 +            } else if (EdPadDown(0x40, 1) != 0 && EdCheckViewMode() == 0 && key_lock == 0 &&
 +                       TownAllyMayUseDoor(param->parts_no)) {
+                 ED_EVENT_POINT *point = param->point;
+ 
+                 if (point->minimum_progress > 0) {
+@@ -3945,7 +4242,10 @@ void MoveChara() {
                  ED_EVENT_POINT *point = param->point;
  
                  if (point->minimum_progress > 0) {
@@ -21722,13 +21716,17 @@ index 8d6d8561..3b592043 100644
  #include "editatra.hpp"
  #include "editloop3.hpp"
  #include "savedata.hpp"
-@@ -10,10 +12,15 @@
+@@ -10,7 +12,8 @@
  namespace dc::game {
  
  EDITPARTS_INFO *CEditPartsInfo::GetPartsInfo(int index) {
 -    if (index < 0 || index >= 24) {
 +    // The plots after the native ones are a mod's Georama pieces (moonmod/editpartsinfo_moonmod.hpp).
 +    if (index < 0 || index >= CHRONICLE_GEORAMA_PART_CAPACITY) {
+         return nullptr;
+     }
+ 
+@@ -14,6 +17,10 @@
          return nullptr;
      }
  
@@ -21739,7 +21737,7 @@ index 8d6d8561..3b592043 100644
      return &parts[index];
  }
  
-@@ -69,11 +76,12 @@ int CEditPartsInfo::GetRequest(int index) {
+@@ -69,6 +76,6 @@ int CEditPartsInfo::GetRequest(int index) {
  int CEditPartsInfo::GetNextPartsNum(int index) {
      int remaining = 0;
  
@@ -21747,7 +21745,12 @@ index 8d6d8561..3b592043 100644
 +    for (int i = index + 1; i < CHRONICLE_GEORAMA_PART_CAPACITY; i++) {
          EDITPARTS_INFO *info = GetPartsInfo(i);
  
+@@ -73,3 +80,4 @@ int CEditPartsInfo::GetRequest(int index) {
+         EDITPARTS_INFO *info = GetPartsInfo(i);
+ 
 +        // A free mod plot has no info; the plots after it may still hold pieces.
+         if (info == nullptr) {
+@@ -75,5 +83,5 @@ int CEditPartsInfo::GetRequest(int index) {
          if (info == nullptr) {
 -            break;
 +            continue;
@@ -21794,7 +21797,7 @@ index 8d6d8561..3b592043 100644
  
      if (georama == nullptr) {
          return;
-@@ -182,6 +197,9 @@ void CEditPartsInfo::Initialize(int georama_no) {
+@@ -182,4 +197,7 @@ void CEditPartsInfo::Initialize(int georama_no) {
      }
  
      unk_1624 = 0;
@@ -21802,8 +21805,6 @@ index 8d6d8561..3b592043 100644
 +    ChronicleModGeoramaTableInitialized(this);
 +#endif
  
-     for (int plot = 0; plot < 24; plot++) {
-         const EDIT_PARTS_ATRA *source = nullptr;
 diff --git a/port/src/game/fish.cpp b/port/src/game/fish.cpp
 index fea6b886..7561a125 100644
 --- a/port/src/game/fish.cpp
@@ -21952,14 +21953,11 @@ diff --git a/port/src/game/gamepad.cpp b/port/src/game/gamepad.cpp
 index 645cd41a..d971a969 100644
 --- a/port/src/game/gamepad.cpp
 +++ b/port/src/game/gamepad.cpp
-@@ -11,6 +11,7 @@
+@@ -11,3 +11,4 @@
  #include "mainselect.hpp"
  #include "platform/input.hpp"
  #include "ui/menu_pointer.hpp"
 +#include "moonmod/chronicle_adapter.hpp"
- 
- namespace dc::game {
- 
 @@ -113,6 +114,9 @@ void PadHoldDown(int mask) {
  
  int pad_button_read(PAD_STATUS *status, int port, int slot) {
@@ -22603,7 +22601,7 @@ diff --git a/port/src/game/hitvalue.cpp b/port/src/game/hitvalue.cpp
 index 51e0338d..78d5b76f 100644
 --- a/port/src/game/hitvalue.cpp
 +++ b/port/src/game/hitvalue.cpp
-@@ -17,10 +17,11 @@
+@@ -17,6 +17,7 @@
  #include "snd.hpp"
  #include "texture.hpp"
  #include "userstatus.hpp"
@@ -22611,6 +22609,7 @@ index 51e0338d..78d5b76f 100644
  
  namespace dc::game {
  
+@@ -23,4 +24,4 @@
 -int defWeapon__2[6] = {ITEM_WEAPON_DAGGER_BROKEN, ITEM_WEAPON_WOODENSLINGSHOT_BROKEN, ITEM_WEAPON_MALLET_BROKEN, ITEM_WEAPON_GOLD_RING_BROKEN, ITEM_WEAPON_FIGHTING_STICK_BROKEN, ITEM_WEAPON_MACHINE_GUN_BROKEN};
 +int defWeapon__2[SAVE_CHARA_COUNT] = {ITEM_WEAPON_DAGGER_BROKEN, ITEM_WEAPON_WOODENSLINGSHOT_BROKEN, ITEM_WEAPON_MALLET_BROKEN, ITEM_WEAPON_GOLD_RING_BROKEN, ITEM_WEAPON_FIGHTING_STICK_BROKEN, ITEM_WEAPON_MACHINE_GUN_BROKEN}; // MoonMod: a registered character's are his CombatChara's
  
@@ -23234,8 +23233,7 @@ diff --git a/port/src/game/memcard.cpp b/port/src/game/memcard.cpp
 index f6a3551a..2248ddfc 100644
 --- a/port/src/game/memcard.cpp
 +++ b/port/src/game/memcard.cpp
-@@ -519,6 +519,15 @@ int AtraBoardMaxNum(int ground) {
-         count++;
+@@ -520,5 +520,14 @@ int AtraBoardMaxNum(int ground) {
      }
  
 +#ifdef PORT
@@ -23262,7 +23260,7 @@ index 4d57067c..7b3029d3 100644
  #include <memory>
  #include <print>
  #include <span>
-@@ -13,6 +14,12 @@
+@@ -13,4 +14,10 @@
  #include <system_error>
  #include <vector>
  
@@ -23273,9 +23271,7 @@ index 4d57067c..7b3029d3 100644
 +#include "charm_slots.hpp"
 +#include "gear.hpp"
  #include "dngstatusdata.hpp"
- #include "menu_draw.hpp"
- #include "menu_save.hpp"
-@@ -89,9 +96,22 @@ SaveState CurrentState() {
+@@ -89,6 +96,19 @@ SaveState CurrentState() {
      return state;
  }
  
@@ -23295,9 +23291,6 @@ index 4d57067c..7b3029d3 100644
 +    CDngStatusData &status = *save->GetDngStatus();
 +    if (status.party_size > SAVE_CHARA_COUNT) status.party_size = SAVE_CHARA_COUNT;
 +    if (status.cur_chara >= SAVE_CHARA_COUNT) status.cur_chara = CHARA_TOAN;
-     GameOptionsClear(*save);
-     save->ConvertConfig(&sys_config);
-     std::span<char, kImageSize> bytes(image, kImageSize);
 @@ -340,7 +360,12 @@ int CMemoryCardAccess::LoadSysConfig() {
  }
  
@@ -23323,10 +23316,7 @@ index 4d57067c..7b3029d3 100644
      if (file_no < 0 || file_no >= 999999999) {
          return -1;
      }
-@@ -454,24 +483,52 @@ int CMemoryCardAccess::SaveToMc(int file_no) {
-     this->card[this->port].dir_exists = 1;
-     // The quests' progress goes beside the save; a failure is reported, and the save stands.
-     QuestHostSave(SaveSlotDirectory(file_no));
+@@ -457,4 +486,20 @@ int CMemoryCardAccess::SaveToMc(int file_no) {
 -    return SaveStateWrite(SaveStatePath(), CurrentState()) ? 1 : -1;
 +    // MoonMod: so do the registered characters (chara_extras_save.hpp), whom the save never holds.
 +    CharaExtrasSave(SaveSlotDirectory(file_no), *SaveData->GetDngStatus());
@@ -23348,9 +23338,17 @@ index 4d57067c..7b3029d3 100644
  }
  
  int CMemoryCardAccess::LoadFromMc(int file_no) {
+@@ -458,6 +503,9 @@ int CMemoryCardAccess::SaveToMc(int file_no) {
+ }
+ 
+ int CMemoryCardAccess::LoadFromMc(int file_no) {
 +    // Read before the generation write below, which drops what a malformed file held.
 +    SaveState session = CurrentState();
 +    SaveStateRead(SaveStatePath(), session);
+     if (!ReadImage(file_no, this->GetVersion())) {
+         return -1;
+     }
+@@ -461,6 +509,9 @@ int CMemoryCardAccess::SaveToMc(int file_no) {
      if (!ReadImage(file_no, this->GetVersion())) {
          return -1;
      }
@@ -23360,17 +23358,27 @@ index 4d57067c..7b3029d3 100644
  
      // Remember only the cursor, retaining title state before the older payload replaces it.
      // Missing or malformed state falls back to the current session's values.
+@@ -464,5 +515,5 @@ int CMemoryCardAccess::SaveToMc(int file_no) {
+ 
+     // Remember only the cursor, retaining title state before the older payload replaces it.
+     // Missing or malformed state falls back to the current session's values.
 -    SaveState state = CurrentState();
 +    SaveState state = session;
+     SaveStateRead(SaveStatePath(), state);
+@@ -468,3 +519,4 @@ int CMemoryCardAccess::SaveToMc(int file_no) {
      SaveStateRead(SaveStatePath(), state);
 +    state.game_clear = state.game_clear || session.game_clear;
      std::memcpy(SaveData, g_image, sizeof(CSaveData));
      QuestHostLoad(SaveSlotDirectory(file_no));
+@@ -471,3 +523,7 @@ int CMemoryCardAccess::SaveToMc(int file_no) {
 +    CharaExtrasLoad(SaveSlotDirectory(file_no), *SaveData->GetDngStatus());
 +    CharmSlotsLoad(SaveSlotDirectory(file_no));
 +    GearLoad(SaveSlotDirectory(file_no));
 +    moonmod::coop::AccountsLoad(SaveSlotDirectory(file_no));
  
+     // The save screen keeps starting at the last numbered save.
+     if (file_no == kSaveSlotAutosave) {
+@@ -472,6 +528,7 @@ int CMemoryCardAccess::SaveToMc(int file_no) {
      // The save screen keeps starting at the last numbered save.
      if (file_no == kSaveSlotAutosave) {
          ConfigWord(kConfigLastFile) = state.last_save - 1;
@@ -23386,10 +23394,7 @@ index 4d57067c..7b3029d3 100644
      return 1;
  }
  
-@@ -499,8 +557,16 @@ int CMemoryCardAccess::DeleteFile(int file_no) {
-     }
- 
-     QuestHostDelete(SaveSlotDirectory(file_no));
+@@ -502,5 +560,13 @@ int CMemoryCardAccess::DeleteFile(int file_no) {
 +    CharaExtrasDelete(SaveSlotDirectory(file_no));
 +    CharmSlotsDelete(SaveSlotDirectory(file_no));
 +    GearDelete(SaveSlotDirectory(file_no));
@@ -23404,10 +23409,7 @@ index 4d57067c..7b3029d3 100644
  }
  
  int CMemoryCardAccess::McError(int result) {
-@@ -564,7 +630,50 @@ bool SaveSlotWriteAutosave() {
-         return false;
-     }
-     QuestHostSave(SaveSlotDirectory(kSaveSlotAutosave));
+@@ -567,4 +633,47 @@ bool SaveSlotWriteAutosave() {
 +    CharaExtrasSave(SaveSlotDirectory(kSaveSlotAutosave), *SaveData->GetDngStatus());
 +    CharmSlotsSave(SaveSlotDirectory(kSaveSlotAutosave));
 +    GearSave(SaveSlotDirectory(kSaveSlotAutosave));
@@ -24322,15 +24324,12 @@ index d2017022..3399e138 100644
  #include "menuetc.hpp"
  #include "mglib.hpp"
  #include "rect.hpp"
-@@ -129,6 +130,7 @@ namespace {
+@@ -129,3 +130,4 @@ namespace {
  
  // Port-only mode for the Miracle Chests tracker, outside the retail ManualMenuMode range.
  constexpr s16 kManualModeTracker = 100;
 +constexpr s16 kManualModeCharacter = 101;
- 
- ui::Cursor s_menu_cursor;
- 
-@@ -380,17 +382,20 @@ void DrawCategoryMenu() {
+@@ -380,6 +382,8 @@ void DrawCategoryMenu() {
      const int     alpha = (ManualMenu.selection_level == -1) ? 0x40 : 0x80;
      constexpr int spacing = 28;
  
@@ -24340,15 +24339,23 @@ index d2017022..3399e138 100644
 +    ui::TrackerWindow::Draw(135, 85, 220, character ? 198 : 170, alpha, ui::BLUE_STONE_MENU);
      MenuTextureReload(0x1A);
  
+@@ -384,6 +388,6 @@ void DrawCategoryMenu() {
+     MenuTextureReload(0x1A);
+ 
 -    const std::array<std::string, 5> categories = {
 +    const std::array<std::string, 6> categories = {
          LocalizeText("manual.category.georama", "Georama"),
+         LocalizeText("manual.category.dungeon", "Dungeon"),
+         LocalizeText("manual.category.weapon", "Weapon"),
+@@ -388,5 +392,6 @@ void DrawCategoryMenu() {
          LocalizeText("manual.category.dungeon", "Dungeon"),
          LocalizeText("manual.category.weapon", "Weapon"),
          LocalizeText("manual.category.savings", "Savings/Other"),
 -        LocalizeText("manual.category.miracle_chests", "Miracle Chests")};
 +        LocalizeText("manual.category.miracle_chests", "Miracle Chests"),
 +        LocalizeText("manual.category.character", "Character")};
+ 
+@@ -392,5 +397,5 @@ void DrawCategoryMenu() {
  
 -    for (int i = 0; i < 5; i++) {
 +    for (int i = 0; i < count; i++) {
@@ -24377,17 +24384,14 @@ index d2017022..3399e138 100644
                  selection = &ManualMenu.category;
              } else if (ManualMenu.selection_level == -1) {
                  constexpr std::array k_entry_max = {4, 4, 3, 2};
-@@ -490,6 +501,9 @@ int MenuManualKey() {
+@@ -490,3 +501,6 @@ int MenuManualKey() {
                      if (ManualMenu.category == 4) {
                          ManualMenu.mode = kManualModeTracker;
                          ui::journal_chest::Open();
 +                    } else if (ManualMenu.category == 5) {
 +                        ManualMenu.mode = kManualModeCharacter;
 +                        ui::journal_character::Open();
-                     } else {
-                         ManualMenu.selection_level++;
-                         CommonMenuMes3.cursor_row = 0;
-@@ -521,6 +535,15 @@ int MenuManualKey() {
+@@ -521,3 +535,12 @@ int MenuManualKey() {
              }
              break;
  
@@ -24400,10 +24404,7 @@ index d2017022..3399e138 100644
 +            }
 +            break;
 +
-         case MANUAL_MODE_READING:
-             CommonMenuMes3.cursor_row = -1;
-             ManualMsg->cursor_row = -1;
-@@ -592,6 +615,10 @@ void MenuManualDraw() {
+@@ -592,4 +615,8 @@ void MenuManualDraw() {
          ui::journal_chest::Draw();
          return;
      }
@@ -24412,19 +24413,11 @@ index d2017022..3399e138 100644
 +        return;
 +    }
  
-     if (ManualMenu.mode >= MANUAL_MODE_OPENING && ManualMenu.mode < MANUAL_MODE_COUNT && ManualMenu.images_ready != 0) {
-         MenuTextureReload(ManualMenu.image_texture_block);
-@@ -649,8 +676,10 @@ std::vector<std::pair<std::string, std::string>> JournalStrings() {
-         {"manual.category.weapon",         "Weapon"        },
-         {"manual.category.savings",        "Savings/Other" },
-         {"manual.category.miracle_chests", "Miracle Chests"},
+@@ -652,2 +679,4 @@ std::vector<std::pair<std::string, std::string>> JournalStrings() {
 +        {"manual.category.character",      "Character"     },
      };
      ui::journal_chest::AppendStrings(out);
 +    ui::journal_character::AppendStrings(out);
-     return out;
- }
- 
 diff --git a/port/src/game/menu_misc.cpp b/port/src/game/menu_misc.cpp
 index 6f58f09f..c1afffac 100644
 --- a/port/src/game/menu_misc.cpp
@@ -25656,7 +25649,7 @@ index d645aa5a..def2f693 100644
          } else {
              model[slot].shot_effect[0] = entry;
          }
-@@ -2434,11 +2613,13 @@ int CMonstorUnit::SetupBaseModel(int slot, int model_no, int texture_block, CDat
+@@ -2434,8 +2613,10 @@ int CMonstorUnit::SetupBaseModel(int slot, int model_no, int texture_block, CDat
  
          if (entry == -1) {
              std::println("******* ShotEntry Error !!***********");
@@ -25667,9 +25660,6 @@ index d645aa5a..def2f693 100644
      }
  
 +    moonmod::ChronicleMonsterModelLoaded(this, slot, model_no); // MoonMod: which native model each slot holds
-     model_count++;
-     return 1;
- }
 @@ -2446,7 +2627,7 @@ int CMonstorUnit::SetupBaseModel(int slot, int model_no, int texture_block, CDat
  int CMonstorUnit::SetupViewMonstor(int model_no, float *position, int event_flag) {
      current_monster = -1;
@@ -25986,7 +25976,7 @@ diff --git a/port/src/game/randomitem.cpp b/port/src/game/randomitem.cpp
 index 17541cbc..07183270 100644
 --- a/port/src/game/randomitem.cpp
 +++ b/port/src/game/randomitem.cpp
-@@ -2,16 +2,19 @@
+@@ -2,6 +2,7 @@
  
  #include <libvu0.h>
  
@@ -25994,11 +25984,14 @@ index 17541cbc..07183270 100644
  #include <cmath>
  #include <numbers>
  
- #include "character.hpp"
+@@ -9,5 +10,6 @@
  #include "dngstatusdata.hpp"
  #include "dun/gameloop.hpp"
 +#include "dungeonmap.hpp"
  #include "gameutil.hpp"
+ #include "hitvalue.hpp"
+ #include "mathutil.hpp"
+@@ -12,6 +14,7 @@
  #include "hitvalue.hpp"
  #include "mathutil.hpp"
  #include "mglib.hpp"
@@ -26032,7 +26025,7 @@ index 17541cbc..07183270 100644
          }
      }
  }
-@@ -128,9 +147,20 @@ int CRandomItem::CheckPosition() {
+@@ -128,6 +147,16 @@ int CRandomItem::CheckPosition() {
              pickup_blocked[i] = 0;
          }
  
@@ -26048,6 +26041,9 @@ index 17541cbc..07183270 100644
 +            state[i] = RandomItemState::TAKEN;
 +            SndSePlay(SE_ITEM_GET, -1, 0);
 +            moonmod::ChronicleDropTokenTaken(i);
+             continue;
+         }
+@@ -132,5 +161,6 @@ int CRandomItem::CheckPosition() {
              continue;
          }
 +#endif
@@ -26717,10 +26713,7 @@ diff --git a/port/src/game/savedata.cpp b/port/src/game/savedata.cpp
 index 324f9eb6..07383707 100644
 --- a/port/src/game/savedata.cpp
 +++ b/port/src/game/savedata.cpp
-@@ -10,7 +10,9 @@
- #include <utility>
- 
- #include "editatra.hpp"
+@@ -13,4 +13,6 @@
 +#include "moonmod/coop_save.hpp"
  #include "object.hpp"
 +#include "playable_chara.hpp"
@@ -27412,10 +27405,7 @@ index 73f3aac2..6a438ae1 100644
          if (NowMonstorUnit->monster[monster_no].state == -1) {
              continue;
          }
-@@ -381,9 +409,7 @@ float SetBattleStyle(int map_no, int preserve_bgm) {
-     }
- 
-     if (map_no != 5) {
+@@ -384,6 +412,4 @@ float SetBattleStyle(int map_no, int preserve_bgm) {
 -        const int floors = maxFloorTbl[map_no];
 -
 -        if (UserStatus->cur_floor < floors - 1) {
@@ -27867,14 +27857,12 @@ index 823e8b82..dd1231dd 100644
  #include "common.h"
  
  #include <libpkt.h>
-@@ -21,6 +22,7 @@
+@@ -21,4 +22,5 @@
  #include "boxvu0.hpp"
  #include "camera.hpp"
  #include "dataread.hpp"
 +#include "playable_chara.hpp"
  #include "editatra.hpp"
- #include "mglib.hpp"
- #include "rect.hpp"
 @@ -33,6 +35,7 @@
  #include "text/glyph_draw.hpp"
  #include "texture.hpp"
@@ -27883,7 +27871,7 @@ index 823e8b82..dd1231dd 100644
  
  namespace dc::game {
  
-@@ -1835,6 +1838,10 @@ EDIT_PARTS_ATRA *GetEditAtraPartsData(int ground, int number) {
+@@ -1835,3 +1838,7 @@ EDIT_PARTS_ATRA *GetEditAtraPartsData(int ground, int number) {
          return nullptr;
      }
  
@@ -27891,9 +27879,6 @@ index 823e8b82..dd1231dd 100644
 +    if (number >= CHRONICLE_GEORAMA_NATIVE_PART_COUNT && number < CHRONICLE_GEORAMA_PART_CAPACITY) {
 +        return GetChronicleModGeoramaAtra(ground, number);
 +    }
-     if (number < 0 || number >= 24) {
-         return nullptr;
-     }
 @@ -2264,7 +2271,10 @@ SND_SE_INFO *GetSeInfo(int se_no) {
      }
  
@@ -27932,14 +27917,12 @@ diff --git a/port/src/game/sound.cpp b/port/src/game/sound.cpp
 index 5c357ccc..c68fb24c 100644
 --- a/port/src/game/sound.cpp
 +++ b/port/src/game/sound.cpp
-@@ -19,6 +19,7 @@
+@@ -19,4 +19,5 @@
  #include "audio/pcm.hpp"
  #include "audio/trace.hpp"
  #include "data/data_read.hpp"
 +#include "moonmod/audio_api.hpp"
  #include "dataread.hpp"
- #include "platform/audio.hpp"
- #include "platform/config.hpp"
 @@ -401,13 +402,19 @@ void StartSequence(int port, int seq_no, const int *volume) {
          Player().Stop(port);
      }
@@ -28039,7 +28022,7 @@ index 282d41fa..c1222a13 100644
  #include <memory>
  #include <optional>
  #include <print>
-@@ -29,8 +30,10 @@
+@@ -29,6 +30,8 @@
  #include "mglib.hpp"
  #include "render/texture_registry.hpp"
  #include "text/caption_text.hpp"
@@ -28047,8 +28030,6 @@ index 282d41fa..c1222a13 100644
  #include "texture.hpp"
  #include "tim2.hpp"
 +#include "moonmod/mod_texture.hpp"
- 
- namespace dc::game {
  
 @@ -41,8 +44,8 @@ using namespace dc::text;
  
@@ -28061,7 +28042,7 @@ index 282d41fa..c1222a13 100644
  
  struct DummyTexture {
      std::string name;
-@@ -566,9 +569,13 @@ void Enter(CTextureManager &manager, EnterMode mode, int block, char *name, u_ch
+@@ -566,4 +569,7 @@ void Enter(CTextureManager &manager, EnterMode mode, int block, char *name, u_ch
                                           clut == nullptr ? 0 : static_cast<std::size_t>(clut_bytes), decoded,
                                           resolution_error, entry_index, bpp);
              canvas_backing = !baked && resolution_error == "canvas texture keeps its runtime backing";
@@ -28070,13 +28051,13 @@ index 282d41fa..c1222a13 100644
 +            // own bytes, as an unsourced one does, rather than stopping the game.
 +            const bool unbaked = !baked && !canvas_backing && resolution_error.starts_with("missing texture document");
 +            if (!baked && !canvas_backing && !unbaked) {
-                 StopBakedTexture(name, resolution_error);
+@@ -571,4 +577,5 @@ void Enter(CTextureManager &manager, EnterMode mode, int block, char *name, u_ch
              }
 +            unsourced = unbaked;
          } else {
              // Pixels outside any data source (a synthetic or runtime image) have no baked document
              // and decode from the bytes given.
-@@ -593,6 +600,10 @@ void Enter(CTextureManager &manager, EnterMode mode, int block, char *name, u_ch
+@@ -593,5 +600,9 @@ void Enter(CTextureManager &manager, EnterMode mode, int block, char *name, u_ch
              }
          }
          LocalizeTexture(name, decoded);
@@ -28086,7 +28067,6 @@ index 282d41fa..c1222a13 100644
 +        }
          caption::PreparePainted(name, decoded);
          MakeGroundPeriodic(name, decoded);
-         DumpTexture(name, decoded);
 @@ -618,7 +629,7 @@ void Enter(CTextureManager &manager, EnterMode mode, int block, char *name, u_ch
              tex->tex1 = SCE_GS_SET_TEX1(0, 2, 1, 5, 1, lod.L, lod.K);
          }
@@ -28958,8 +28938,7 @@ diff --git a/port/src/game/visualvu1.cpp b/port/src/game/visualvu1.cpp
 index 8d2eba6b..ebe5e695 100644
 --- a/port/src/game/visualvu1.cpp
 +++ b/port/src/game/visualvu1.cpp
-@@ -15,6 +15,7 @@
- #include "dataset.hpp"
+@@ -16,5 +16,6 @@
  #include "mathutil.hpp"
  #include "mdt.hpp"
 +#include "moonmod/mod_model.hpp"
@@ -28992,7 +28971,7 @@ index 8d2eba6b..ebe5e695 100644
      visual.cache_strip_runs_on_finish = true;
      Draw3DFinishVisual(visual);
      return vu_size;
-@@ -921,16 +932,21 @@ int CVisualVu1::CreateVUdataFromMDTRemake(u_int *block, u_int *data, int /*unkno
+@@ -921,12 +932,14 @@ int CVisualVu1::CreateVUdataFromMDTRemake(u_int *block, u_int *data, int /*unkno
              }
          }
          strip_number++;
@@ -29011,6 +28990,9 @@ index 8d2eba6b..ebe5e695 100644
 +                        out.color[c] = ColourByte(view.colour[index[3]][c]);
 +                    }
                  }
+             }
+         }
+@@ -931,6 +944,9 @@ int CVisualVu1::CreateVUdataFromMDTRemake(u_int *block, u_int *data, int /*unkno
              }
          }
      }
@@ -29267,9 +29249,7 @@ index 3a0f202f..87cc1c10 100644
  #include "nowload.hpp"
  #include "options/menu_option.hpp"
  #include "platform/audio.hpp"
-@@ -88,9 +93,11 @@ struct Options {
-     const char  *jump = nullptr;
-     const char  *give = nullptr;
+@@ -90,7 +95,9 @@ struct Options {
      const char  *edit_dir = nullptr;
 +    const char  *georama_stock = nullptr;
      bool         fast_load = false;
@@ -29279,14 +29259,11 @@ index 3a0f202f..87cc1c10 100644
      bool         perf_log = false;
      const char  *export_text = nullptr;
      const char  *export_gameplay = nullptr;
-@@ -118,6 +125,7 @@ float g_switch_render_scale = 0.0f;
+@@ -118,3 +125,4 @@ float g_switch_render_scale = 0.0f;
                   "          [--display-per-tick N]"
  #endif
                   " [--show-fps] [--jump MODE[:MAP]] [--fast-load]\n"
 +                 "          [--georama-stock TOWN:PART:COUNT]\n"
-                  "          [--give ITEM,...]\n"
-                  "  --data DIR         extracted game data or its sibling data.zip (default: DC_DATA,\n"
-                  "                     then ./data, then data/ beside the executable)\n"
 @@ -131,6 +139,7 @@ float g_switch_render_scale = 0.0f;
                   "                     --headless does when there is no VK_EXT_headless_surface)\n"
                   "  --frames N         stop after N frames of the game's main loop\n"
@@ -29295,7 +29272,7 @@ index 3a0f202f..87cc1c10 100644
                   "  --input FILE       drive pad 1 from a script (default: DC_INPUT); see docs/PC.md\n"
                   "  --edit-dir DIR     mod folder the room editor (F5 in a room) saves into\n"
  #ifndef __SWITCH__
-@@ -149,10 +158,13 @@ float g_switch_render_scale = 0.0f;
+@@ -149,6 +158,8 @@ float g_switch_render_scale = 0.0f;
                   "  --perf-log         log tick, render and GPU timings once a second\n"
                   "test hooks:\n"
                   "  --jump MODE[:MAP]  start in edit:<map>, e01/e03/e04 (populated presets), dungeon:<0-6>, title, rush, opening or menu,\n"
@@ -29305,16 +29282,16 @@ index 3a0f202f..87cc1c10 100644
 +                 "                     starting with the given event\n"
                   "  --fast-load        loading-screen holds and fades of a few ticks (DC_FAST_LOAD=1)\n"
                   "  --give ITEM,...    give the party these item and weapon numbers when a town or dungeon\n"
+@@ -153,6 +164,7 @@ float g_switch_render_scale = 0.0f;
+                  "  --fast-load        loading-screen holds and fades of a few ticks (DC_FAST_LOAD=1)\n"
+                  "  --give ITEM,...    give the party these item and weapon numbers when a town or dungeon\n"
 -                 "                     starts, unless it holds them (DC_GIVE); see docs/PC.md\n",
 +                 "                     starts, unless it holds them (DC_GIVE); see docs/PC.md\n"
 +                 "  --georama-stock TOWN:PART:COUNT  test hook: grant built stock after a town starts; PART -1 targets all loaded pieces\n",
                   program);
  #ifdef __SWITCH__
      std::fprintf(stderr, "  --switch-core-affinity separate|auto  pin game and render to separate cores "
-@@ -202,8 +214,6 @@ Options ParseOptions(int argc, const char **argv) {
-             options.jump = value();
-         } else if (arg == "--give") {
-             options.give = value();
+@@ -205,5 +217,3 @@ Options ParseOptions(int argc, const char **argv) {
 -        } else if (arg == "--edit-dir") {
 -            options.edit_dir = value();
          } else if (arg == "--fast-load") {
@@ -29395,7 +29372,7 @@ index 3a0f202f..87cc1c10 100644
  }
  
  void LoadInputScript(const char *path) {
-@@ -574,6 +638,11 @@ int Run(int argc, const char **argv) {
+@@ -574,3 +638,8 @@ int Run(int argc, const char **argv) {
          std::fprintf(stderr, "bad --give: %s\n", options.give);
          std::exit(kExitUsage);
      }
@@ -29404,9 +29381,6 @@ index 3a0f202f..87cc1c10 100644
 +        std::fprintf(stderr, "bad --georama-stock: %s\n", options.georama_stock);
 +        std::exit(kExitUsage);
 +    }
-     if (options.jump != nullptr && *options.jump != '\0' && !GameSetJump(options.jump)) {
-         std::fprintf(stderr, "bad --jump: %s\n", options.jump);
-         std::exit(kExitUsage);
 @@ -664,6 +733,7 @@ int Run(int argc, const char **argv) {
          SwitchConfigureThreads();
      }
@@ -69266,7 +69240,7 @@ diff --git a/port/src/platform/config.cpp b/port/src/platform/config.cpp
 index fbd5a5d2..bea30d90 100644
 --- a/port/src/platform/config.cpp
 +++ b/port/src/platform/config.cpp
-@@ -606,6 +606,28 @@ bool Apply(Config &config, std::string_view name, const Json &value) {
+@@ -606,5 +606,27 @@ bool Apply(Config &config, std::string_view name, const Json &value) {
          config.shadow_distance = distance;
          return true;
      }
@@ -69294,7 +69268,6 @@ index fbd5a5d2..bea30d90 100644
 +    }
      if (name == "discord.rich_presence") {
          return ReadBool(value, config.discord_rich_presence);
-     }
 @@ -798,6 +820,14 @@ std::string ConfigSerialize(const Config &config) {
      root["input"]["mouse_release"] = config.mouse_release_keys;
      root["input"]["vibration"] = options.vibration;
@@ -69314,8 +69287,7 @@ diff --git a/port/src/platform/config.hpp b/port/src/platform/config.hpp
 index b06a678d..2e36d0e0 100644
 --- a/port/src/platform/config.hpp
 +++ b/port/src/platform/config.hpp
-@@ -70,6 +70,20 @@ struct Config : HostSettings {
-     bool              enhanced_cloth = false;     /**< video.cloth: false runs the PS2's cloth, true also keeps it out of the body. */
+@@ -71,5 +71,19 @@ struct Config : HostSettings {
      float             mouse_camera_return = 0.2f; /**< Third-person vertical return after mouse input: 0 holds height, 1 is retail's rate. */
      ConfigGameOptions options;
 +    bool              fit_dungeon_map = true;    /**< game.fit_dungeon_map: fit the dungeon map to the screen. */
@@ -69385,9 +69357,7 @@ diff --git a/port/src/render/draw3d.hpp b/port/src/render/draw3d.hpp
 index 03cc13a7..a9d43f7d 100644
 --- a/port/src/render/draw3d.hpp
 +++ b/port/src/render/draw3d.hpp
-@@ -4,6 +4,7 @@
- #include <cstddef>
- #include <cstdint>
+@@ -6,4 +6,5 @@
  #include <string>
 +#include <utility>
  #include <vector>
@@ -69414,7 +69384,7 @@ index 03cc13a7..a9d43f7d 100644
  /**
   * Fills the mvp, normal matrix, lights, ambient and fog of one draw, as the VU1 header carried
   * them. On shadow passes 1 and 2 the planar projection info.shadow sits between the model and
-@@ -253,6 +268,19 @@ struct Draw3DVisual {
+@@ -253,3 +268,16 @@ struct Draw3DVisual {
      bool                                immediate = false;                  /**< Whether the geometry is drawn per frame. */
      bool                                cache_strip_runs_on_finish = false; /**< Model builders opt in before finalization. */
      bool                                strip_runs_cached = false;          /**< Whether cached runs match the current strips. */
@@ -69431,9 +69401,6 @@ index 03cc13a7..a9d43f7d 100644
 +    std::vector<int>                              skin_src;
 +    std::vector<float>                            skin_weight;
 +    std::vector<std::vector<std::pair<int, int>>> skin_by_orig;
- };
- 
- /**
 @@ -272,6 +300,12 @@ Draw3DVisual &Draw3DRegisterVisual(unsigned int *block, bool transient);
   */
  void Draw3DSweepVisuals();
@@ -69451,8 +69418,7 @@ diff --git a/port/src/render/draw3d_visual.cpp b/port/src/render/draw3d_visual.c
 index bee702b5..37e86f9f 100644
 --- a/port/src/render/draw3d_visual.cpp
 +++ b/port/src/render/draw3d_visual.cpp
-@@ -11,6 +11,7 @@
- #include "render/draw3d.hpp"
+@@ -12,5 +12,6 @@
  #include "renderinfo.hpp"
  #include "texture.hpp"
 +#include "moonmod/mod_model.hpp"
@@ -69467,7 +69433,7 @@ index bee702b5..37e86f9f 100644
      if (visual.mesh != gfx::kNullMesh) {
          gfx::DestroyMesh(visual.mesh);
          visual.mesh = gfx::kNullMesh;
-@@ -120,6 +122,24 @@ void Draw3DSweepVisuals() {
+@@ -120,3 +122,21 @@ void Draw3DSweepVisuals() {
      });
  }
  
@@ -69489,9 +69455,6 @@ index bee702b5..37e86f9f 100644
 +    std::erase_if(g_transient, inside);
 +}
 +
- void Draw3DFinishVisual(Draw3DVisual &visual) {
-     const dc::platform::load_profile::Span profile(dc::platform::load_profile::Kind::Mesh);
-     if (visual.immediate) {
 @@ -296,7 +316,9 @@ void Draw3DDrawVisual(const Draw3DVisual &visual, const float model[4][4], const
  
  Draw3DIdentityScope::Draw3DIdentityScope(const void *object, float teleport_distance, bool blend_vertices)
