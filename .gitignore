@@ -21,3 +21,4 @@ Thumbs.db
 # Elden Ring reference exporter build output (tools/anim/reference)
 tools/anim/reference/bin/
 tools/anim/reference/obj/
+/ports/dcmm/out/
