@@ -1,0 +1,196 @@
+diff --git a/port/include/moonmod/mods_directory.hpp b/port/include/moonmod/mods_directory.hpp
+index 8985cdf7..b9d0c107 100644
+--- a/port/include/moonmod/mods_directory.hpp
++++ b/port/include/moonmod/mods_directory.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include <filesystem>
+ #include <system_error>
++#include <vector>
+ 
+ namespace moonmod {
+ 
+@@ -25,4 +26,20 @@ inline std::filesystem::path ModsDirectory(const std::filesystem::path &executab
+     return save_root / "mods";
+ }
+ 
++// Where Lua packages are read from. First <data dir>/moonmod, when it exists: the folder a mod manager (dcmm) puts a
++// content mod's packages in, next to the game data it passes with --data. Those packages are on by default (the mod
++// manager's own switch decides whether the package is there at all). Then ModsDirectory() as before. A package id found
++// in both takes the first, so the data-dir copy wins.
++inline std::vector<std::filesystem::path> ModPackageDirectories(const std::filesystem::path &executable_dir,
++                                                                const std::filesystem::path &save_root,
++                                                                const std::filesystem::path &data_root) {
++    std::vector<std::filesystem::path> directories;
++    std::error_code error;
++    if (!data_root.empty() && std::filesystem::is_directory(data_root / "moonmod", error)) {
++        directories.push_back(data_root / "moonmod");
++    }
++    directories.push_back(ModsDirectory(executable_dir, save_root));
++    return directories;
++}
++
+ } // namespace moonmod
+diff --git a/port/include/moonmod/runtime.hpp b/port/include/moonmod/runtime.hpp
+index 2d533522..9d0c45d4 100644
+--- a/port/include/moonmod/runtime.hpp
++++ b/port/include/moonmod/runtime.hpp
+@@ -33,6 +33,7 @@ struct ModRecord {
+     std::string            id;
+     std::string            display_name;
+     std::string            status_message;
++    bool                   from_default_enabled_directory = false; // see RuntimeConfig::default_enabled_directories
+     ModState               state = ModState::Invalid;
+     bool                   enabled = false; // Active for this process.
+     bool                   enabled_next_launch = false;
+@@ -64,6 +65,9 @@ struct RuntimeConfig {
+     int         framework_api = 1;
+     std::string build_id = "development";
+     std::vector<std::filesystem::path> mod_directories;
++    // Directories (from mod_directories) whose packages are on until the player switches one off: for packages a mod
++    // manager installs, where installing is the choice. Elsewhere a package starts off.
++    std::vector<std::filesystem::path> default_enabled_directories;
+     std::filesystem::path save_root;
+     std::size_t lua_memory_limit = 16 * 1024 * 1024;
+     int         lua_instructions_per_callback = 150000;
+diff --git a/port/src/main.cpp b/port/src/main.cpp
+index 87cc1c10..b33d9908 100644
+--- a/port/src/main.cpp
++++ b/port/src/main.cpp
+@@ -756,10 +756,18 @@ int Run(int argc, const char **argv) {
+     moonmod_config.game_name = "Chronicle";
+     moonmod_config.framework_api = 1;
+     // One authoritative package directory: scanning several made older package copies show up as duplicate mods.
+-    moonmod_config.mod_directories = {moonmod::ModsDirectory(PathsExecutable().parent_path(), PathsSaveRoot())};
+-    const std::u8string mods_folder = moonmod_config.mod_directories.front().u8string();
++    // A mod manager's content mods bring their packages in <data dir>/moonmod, which come first and start on.
++    moonmod_config.mod_directories =
++        moonmod::ModPackageDirectories(PathsExecutable().parent_path(), PathsSaveRoot(), PathsDataRoot());
++    const std::u8string mods_folder = moonmod_config.mod_directories.back().u8string();
+     std::fprintf(stderr, "moonmod: mods folder %.*s\n", static_cast<int>(mods_folder.size()),
+                  reinterpret_cast<const char *>(mods_folder.data()));
++    if (moonmod_config.mod_directories.size() > 1) {
++        moonmod_config.default_enabled_directories = {moonmod_config.mod_directories.front()};
++        const std::u8string data_mods = moonmod_config.mod_directories.front().u8string();
++        std::fprintf(stderr, "moonmod: data folder packages %.*s (on by default)\n", static_cast<int>(data_mods.size()),
++                     reinterpret_cast<const char *>(data_mods.data()));
++    }
+     moonmod_config.save_root = PathsSaveRoot();
+     moonmod::ConfigureChronicleApi(moonmod_config);
+     moonmod_config.log = [](std::string_view level, std::string_view mod, std::string_view message) {
+diff --git a/port/src/moonmod/runtime.cpp b/port/src/moonmod/runtime.cpp
+index 1757e6c0..1154e3e9 100644
+--- a/port/src/moonmod/runtime.cpp
++++ b/port/src/moonmod/runtime.cpp
+@@ -471,6 +471,8 @@ struct Runtime::Impl {
+             std::filesystem::create_directories(root, ec);
+             ec.clear();
+             if (!std::filesystem::is_directory(root, ec)) continue;
++            const bool on_by_default = std::ranges::find(config.default_enabled_directories, root) !=
++                                       config.default_enabled_directories.end();
+             std::vector<std::filesystem::directory_entry> packages;
+             for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+                 if (it->is_directory(ec)) packages.push_back(*it);
+@@ -492,6 +494,12 @@ struct Runtime::Impl {
+                     record.manifest = std::move(*manifest);
+                     record.enabled = EnabledFromProfile(record.id);
+                     record.enabled_next_launch = profile["enabled"].value(record.id, false);
++                    if (on_by_default) {
++                        record.from_default_enabled_directory = true;
++                        // No saved choice yet: on (unless MOONMOD_NO_MODS=1 turned every mod off for this run).
++                        if (!mods_off_this_run && !session_enabled.contains(record.id)) record.enabled = true;
++                        if (!profile["enabled"].contains(record.id)) record.enabled_next_launch = true;
++                    }
+                     record.restart_required = !mods_off_this_run && record.enabled != record.enabled_next_launch;
+                     record.native_trusted = NativeTrustedFromProfile(record);
+                     record.state = record.enabled ? ModState::Ready : ModState::Disabled;
+@@ -511,6 +519,12 @@ struct Runtime::Impl {
+                     record.enabled = false;
+                     record.valid_manifest = false;
+                     record.status_message = "Duplicate package id; the earlier package directory takes priority";
++                    if (records[prior->second].from_default_enabled_directory) {
++                        record.status_message = "Replaced by the copy of this package in the game's data folder";
++                        Log("info", record.id, "package in " + record.package_root.generic_string() +
++                                                   " is replaced by the copy in " +
++                                                   records[prior->second].package_root.generic_string());
++                    }
+                 } else {
+                     first_by_id.emplace(record.id, records.size());
+                 }
+diff --git a/port/src/tests/moonmod_mods_api_test.cpp b/port/src/tests/moonmod_mods_api_test.cpp
+index 663cb2ad..30c7dcd0 100644
+--- a/port/src/tests/moonmod_mods_api_test.cpp
++++ b/port/src/tests/moonmod_mods_api_test.cpp
+@@ -166,3 +166,52 @@ TEST(MoonModModsApi, CatalogHasTheOperationsAsCoreApi) {
+     }
+     EXPECT_EQ(moonmod::FindApiOperation("mods.settings_overlay")->permission, "mods.settings");
+ }
++
++// A mod manager (dcmm) puts a content mod's packages in <data dir>/moonmod: they start on, win over a package of the
++// same id in the mods folder, and can still be switched off.
++TEST(MoonModModsApi, DataFolderPackagesStartOnAndWinOverTheModsFolder) {
++    TempRoot root;
++    const fs::path data_mods = root.path / "data" / "moonmod";
++    const fs::path mods = root.path / "mods";
++    Write(data_mods / "test.data" / "mod.json", Manifest("test.data", "", ""));
++    Write(data_mods / "test.data" / "main.lua", "moonmod.log(\"info\", \"DATA copy\")\n");
++    Write(data_mods / "test.both" / "mod.json", Manifest("test.both", "", ""));
++    Write(data_mods / "test.both" / "main.lua", "moonmod.log(\"info\", \"BOTH from data\")\n");
++    Write(mods / "test.both" / "mod.json", Manifest("test.both", "", ""));
++    Write(mods / "test.both" / "main.lua", "moonmod.log(\"info\", \"BOTH from mods\")\n");
++    Write(mods / "test.plain" / "mod.json", Manifest("test.plain", "", ""));
++    Write(mods / "test.plain" / "main.lua", "moonmod.log(\"info\", \"PLAIN\")\n");
++
++    const auto start = [&](std::vector<std::string> &logs, moonmod::Runtime &runtime) {
++        moonmod::RuntimeConfig config;
++        config.game_id = "chronicle";
++        config.game_name = "Chronicle";
++        config.mod_directories = {data_mods, mods};
++        config.default_enabled_directories = {data_mods};
++        config.save_root = root.path / "save";
++        config.log = [&](std::string_view, std::string_view, std::string_view message) { logs.emplace_back(message); };
++        std::string error;
++        return runtime.Start(config, error) ? std::string() : error;
++    };
++    {
++        std::vector<std::string> logs;
++        moonmod::Runtime runtime;
++        ASSERT_EQ(start(logs, runtime), "");
++        EXPECT_TRUE(Logged(logs, "DATA copy")) << Joined(logs);
++        EXPECT_TRUE(Logged(logs, "BOTH from data")) << Joined(logs);
++        EXPECT_FALSE(Logged(logs, "BOTH from mods")) << Joined(logs);
++        EXPECT_FALSE(Logged(logs, "PLAIN")) << "a package in the mods folder still starts off: " << Joined(logs);
++        std::string error;
++        ASSERT_TRUE(runtime.SetEnabled("test.data", false, error)) << error;
++        runtime.Stop();
++    }
++    {
++        // Switched off in the game, it stays off; the others are as before.
++        std::vector<std::string> logs;
++        moonmod::Runtime runtime;
++        ASSERT_EQ(start(logs, runtime), "");
++        EXPECT_FALSE(Logged(logs, "DATA copy")) << Joined(logs);
++        EXPECT_TRUE(Logged(logs, "BOTH from data")) << Joined(logs);
++        runtime.Stop();
++    }
++}
+diff --git a/port/src/tests/moonmod_mods_directory_test.cpp b/port/src/tests/moonmod_mods_directory_test.cpp
+index 2b8d22f8..8affa44b 100644
+--- a/port/src/tests/moonmod_mods_directory_test.cpp
++++ b/port/src/tests/moonmod_mods_directory_test.cpp
+@@ -63,3 +63,15 @@ TEST(MoonModModsDirectory, OtherwiseSaveMods) {
+     EXPECT_EQ(moonmod::ModsDirectory(exe, tree.root / "save"), tree.root / "save" / "mods");
+     EXPECT_EQ(moonmod::ModsDirectory({}, tree.root / "save"), tree.root / "save" / "mods");
+ }
++
++TEST(MoonModModsDirectory, PackageDirectoriesPutTheDataFolderFirst) {
++    TempTree tree;
++    const fs::path exe = tree.Dir("Games/DarkCloud");
++    const fs::path save = tree.root / "save";
++    const fs::path data = tree.Dir("Chronicle/port/run/data_modded");
++    EXPECT_EQ(moonmod::ModPackageDirectories(exe, save, data), (std::vector<fs::path>{save / "mods"}))
++        << "no <data>/moonmod: only the mods folder";
++    const fs::path data_mods = tree.Dir("Chronicle/port/run/data_modded/moonmod");
++    EXPECT_EQ(moonmod::ModPackageDirectories(exe, save, data), (std::vector<fs::path>{data_mods, save / "mods"}));
++    EXPECT_EQ(moonmod::ModPackageDirectories(exe, save, {}), (std::vector<fs::path>{save / "mods"}));
++}
