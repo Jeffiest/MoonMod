@@ -736,7 +736,11 @@ of the house scene in Norune while he is waiting to join, and puts them back aft
 - **Offer functions to other mods.** `scripts.register_function` exports a callback, and a mod that lists yours as
   an optional dependency calls it with `scripts.call_function`. Dungeon+ hands floor tiers to Ascension this way.
 - **Expect claims.** One-owner operations refuse a second mod and say who holds them. Release yours when your
-  feature is off, and handle the refusal when you can't have it.
+  feature is off, and handle the refusal when you can't have it. Shop lists, item prices, weapon definitions and the
+  shared constants (`game.constants_set`) follow a different rule: the mod that **loads later wins**. Its call takes
+  the claim over from an earlier mod (the log says so) and an earlier mod's call is refused while the later one holds
+  it. If both set the same thing, order them with `load_after`; see
+  [One owner, the later mod in load order wins](../api/runtime.md#one-owner-the-later-mod-in-load-order-wins-claims).
 - **Order matters.** `load_after` decides who registers first, which decides native floor numbers and who wins a
   replaced resource. Look things up by stable id, never by number.
 - **Say where your mod belongs in online co-op.** Add `"coop"` to `mod.json`: leave it out (or `"required"`) when

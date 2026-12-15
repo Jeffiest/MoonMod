@@ -1,0 +1,27 @@
+# Checks the Dark Cloud Enhanced port (mods/gundorada.enhanced): its main.lua is the one the sources in tools/enhanced
+# build, and its Lua tests pass against a fake game, using the Lua 5.5.1 in vendor/.
+name: enhanced
+
+on:
+  push:
+    paths: ['mods/gundorada.enhanced/**', 'tools/enhanced/**', 'tools/tests/enhanced/**', 'vendor/lua-5.5.1/**']
+  pull_request:
+    paths: ['mods/gundorada.enhanced/**', 'tools/enhanced/**', 'tools/tests/enhanced/**', 'vendor/lua-5.5.1/**']
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: main.lua matches its sources
+        run: python3 -I tools/enhanced/build.py --check
+      - name: Build Lua
+        run: |
+          cd vendor/lua-5.5.1/src
+          gcc -O2 -DLUA_USE_POSIX -o "$RUNNER_TEMP/lua" $(ls *.c | grep -v '^luac.c$') -lm
+      - name: Run the Enhanced tests
+        run: "$RUNNER_TEMP/lua" tools/tests/enhanced/run.lua

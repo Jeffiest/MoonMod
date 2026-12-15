@@ -19,6 +19,10 @@ Every operation named here is listed with its permission and per-game support in
 - [Weapon ABS, attachments and build-up](#weapon-abs-attachments-and-build-up)
 - [Shops (`shops.*`)](#shops-shops)
 - [Inventions (Chronicle Two)](#inventions-chronicle-two)
+- [Attachments with explicit stats (`items.attachment_give`, `items.attachments_bag`, Chronicle)](#attachments-with-explicit-stats-itemsattachment_give-itemsattachments_bag-chronicle)
+- [House storage (`items.storage`, Chronicle)](#house-storage-itemsstorage-chronicle)
+- [Built-in item flags (`items.definition_set`, Chronicle)](#built-in-item-flags-itemsdefinition_set-chronicle)
+- [Element, ranges and reads added for weapons and items (Chronicle)](#element-ranges-and-reads-added-for-weapons-and-items-chronicle)
 
 ## Built-in items, quick slots and charm slots (Chronicle)
 
@@ -523,3 +527,54 @@ Chronicle Two's invention recipes. Chronicle has no inventions, so these are uns
   through the native inventory. A successful call queues `game.invention.created` with the item id, native item number,
   three ideas, requested/added counts, and `source = "craft"`; native menu discovery emits the same event with `source =
   "native"`.
+
+## Attachments with explicit stats (`items.attachment_give`, `items.attachments_bag`, Chronicle)
+
+`items.attachment_give {id = 81..131, stats = {...}}` writes the first free slot of the 40-slot attachment bag. It
+fails when the bag is full. `stats` has `attack`, `endurance`, `speed`, `magic` (-999..999), the element fields `fire`,
+`ice`, `thunder`, `wind`, `holy` and the slayer fields `dino`, `undead`, `sea`, `stone`, `plant`, `beast`, `sky`,
+`metal`, `mimic`, `mage` (-128..127). Instead of named fields, `slayers = {up to 16}` (the record holds 10; the rest
+are dropped) or a raw record `bytes = {32 ints 0..255}` (its item number is forced to `id`) can be given. `abs` is
+accepted and ignored, because the record has no ABS field; the reply lists it in `ignored`. Optional
+`sphere_weapon_no`, `sphere_flags` and `sphere_level` are written too.
+
+The reply is the record `{slot, item_no, id, stats, bytes, sphere_*, given = true}`. `items.attachments_bag {}` returns
+`{capacity = 40, count, attachments = {...the same records...}}`.
+
+## House storage (`items.storage`, Chronicle)
+
+`items.storage {}` returns `{item_slots = 60, weapon_slots = 30, items = {{slot, item_no, id, count}}, weapons = {{slot,
+item_no, id, level, attack, endurance, speed, magic, durability, durability_current, elem = {5}, best_elem}},
+attachments = {...as in items.attachments_bag...}}`. Only occupied slots are listed. A mod item's `id` reads
+`chronicle:item:N`; use `item_no`.
+
+## Built-in item flags (`items.definition_set`, Chronicle)
+
+`items.definition_set {id, equippable?, stackable?, active_slot?, discardable?, sort?}` (phase `content`; `id` is the
+number 81..257 or `chronicle:item:N`) changes a built-in item. `equippable` and `stackable` set the stack kind (not
+equippable is never, equippable and stackable is multi, equippable only is single; a field left out keeps the current
+one). `discardable` clears or sets the kind flag 0x10 that the discard test reads. `sort` (0..8) writes the sort key;
+`active_slot = true` is sort 2, the throw and quick group (what Enhanced writes for Escape Powder). Giving both is
+refused. The originals come back on unload, a second mod changing the same item is refused, and the reply is the new
+values. That sort 2 alone makes the menu arrow point at the active slots is unverified.
+
+## Element, ranges and reads added for weapons and items (Chronicle)
+
+- `weapons.element_set {element = fire|ice|thunder|wind|holy|none}` (dungeon only) does what the game's element picker
+  does on close: it sets the equipped weapon's `best_elem`, refreshes the live weapon and trail colour and, for Ruby,
+  reloads her orb effect. It fails when the weapon has no stone of that element, for `none` on a weapon that cannot go
+  without one (Ruby, Blessing Gun), with the picker open, or outside a dungeon. The reply is `{element, previous,
+  changed}`.
+- `weapons.get`, `weapons.list` and `player.get().weapon` carry `best_elem` and `active_element` (the same value, the
+  current element 0..4 as fire, ice, thunder, wind, holy, or -1 for none) and `hole`, the six socket bytes beside
+  `socket_count`.
+- `weapons.stats_set` also takes `level` (1..99). `shops.set_price` takes 0..65535.
+- `items.owned` adds `first_slot` (the 0-based bag slot of the first occurrence, nil when only a quick slot holds it)
+  and `items.quick_slots` gives each slot `selected`.
+- `items.remove {quick_slot = 1..3}` or `{selected = true}` decrements that quick slot itself (the count is capped at its
+  quantity, the slot is cleared at 0) and leaves the bag and other slots alone. The reply is `{id, requested, removed,
+  remaining}`.
+- `game.item_used` also fires for a native item-menu use of a consumable, with `native = true`. A native Escape Powder
+  (leaving the dungeon) is not an item use and is not hooked; see `game.dungeon.left_by_escape`.
+- `game.enemy_hit` carries `{entity, slot, attacker (character id), weapon_id (stable id), native_weapon_id, damage,
+  element, frame, charged, native_model_id?}`.

@@ -29,6 +29,9 @@ Every operation named here is listed with its permission and per-game support in
   Chronicle)](#enemy-survival-chance-dungeonsset_enemy_survival-chronicle)
 - [Exit gate behaviour (Chronicle)](#exit-gate-behaviour-chronicle)
 - [Spheda (Chronicle Two)](#spheda-chronicle-two)
+- [Leaving, deepest floor and restriction zones (Chronicle)](#leaving-deepest-floor-and-restriction-zones-chronicle)
+- [Doors, fountains and music rules (Chronicle)](#doors-fountains-and-music-rules-chronicle)
+- [Chests, trap circles and the clown (Chronicle)](#chests-trap-circles-and-the-clown-chronicle)
 
 ## Dungeon floors (`dungeons.register`, Chronicle)
 
@@ -657,3 +660,48 @@ Chronicle Two's Spheda challenges. Chronicle has none, so these are unsupported 
 - `game.spheda.completed` is queued when the native floor-info setter first records a Spheda clear (through the clear
   value or the floor clear flag). It contains `dungeon_id`, `floor_id`, `cleared`, `clear_value`, and `frame`; stroke
   count and medal are not stored by the native save format.
+
+## Leaving, deepest floor and restriction zones (Chronicle)
+
+- `dungeons.leave {}` is ok only when queued, and fails outside a dungeon or while a native map transition is pending.
+  On a floor it starts the Escape-powder exit (nothing is charged); on the floor-select menu it closes the menu and
+  loads the dungeon's town. `game.dungeon.left_by_escape {via = "menu" | "item", dungeon_id, floor_id}` fires when the
+  party leaves by the Escape menu (an Escape Powder is `"item"`, paying or the menu exit `"menu"`).
+- `dungeons.selection` reads the floor-select state.
+- `dungeons.deepest_floor_set {dungeon, floor}` sets the deepest floor reached (-1 for none, up to the last floor), which
+  is how many floors the floor menu offers (floor + 1). The save keeps it like the native value; it is not mod-owned.
+- `dungeons.limit_zone_set {dungeon, floor, zone}` and `dungeons.limit_zone_get {dungeon, floor}` read and write a
+  floor's restriction zone: -1 (or 255) none, 0-5 only that character fights, 10 no weapon change, 11 thirst. The
+  value is written as a signed char. `dungeons.floor_rules_set` also reaches it as `limit_zone`.
+
+## Doors, fountains and music rules (Chronicle)
+
+- `dungeons.bone_door_rule_set {open_with = "square" | "default"}`: while "square", pressing Square at a key-locked
+  shortcut door (the `ITEM_BONE_KEY` doors) opens it without the key, and the key is used up only if held.
+  `game.dungeon.door_opened` gains `kind = "bone" | "key"`. One mod at a time (first come); released on unload.
+- `dungeons.fountain_heal_set {enabled, thirst = true?}`: `enabled = false` makes the fountains always dry (no HP, no
+  message) while water still refills; `thirst = false` with `enabled = false` stops the whole healing-water tick, HP
+  and water. `enabled = true` gives both back. The reply is `{enabled, thirst}`. First come.
+- `dungeons.battle_bgm_rule_set {crossfade = "last_floor_only" | "default"}` skips the proximity battle-music crossfade
+  and the floor ambience on every floor but the last; music already playing keeps playing. It is the same switch as the
+  `battle_bgm` group of `audio.se_mute_set`. First come.
+
+## Chests, trap circles and the clown (Chronicle)
+
+Floor edits are queued and applied once as the floor is built, so call them from `game.dungeon.generated` (it fires at
+floor load, before chests and circles are laid down, with `back_floor`) of the floor they are for. `now = true` patches
+the standing floor instead. A queued edit is tagged with the dungeon and floor it was queued on and dropped when
+another floor builds, on return to the title and on a save load.
+
+- `dungeons.chests_get {back_floor?}` lists the chests with their real 0-based `chest` slot, mimics included with
+  `mimic = true`.
+- `dungeons.chests_set {back_floor?, now?, chests = {{index, item?, large?, trap = 0..5?}}}` sets contents, size and
+  trap; trap 5 is the clown. `game.dungeon.clown {back_floor, large}` fires when a clown trap appears.
+- `dungeons.clown_rewards_set {big = id, small = id}` (a list is also accepted) replaces both of the clown's offers;
+  `{}` gives the game's lists back. First come.
+- `dungeons.circles_get {}` lists the trap circles `{index, effect, used, x, z}`; `dungeons.circles_set {back_floor?,
+  now?, circles = {{index = 0..2, effect = 0..9}}}` sets their effects.
+- `dungeons.funds_circle_multiplier_set {up?, down?}` (defaults 1.2 and 0.2) changes the money circles: gain = Gilda x
+  up + 10, loss = Gilda x down. `{up = 0.5}` is Enhanced's RS-81. It writes the `trap_money_multiplier` constant's
+  entry; the `down` value alone is first come.
+- `game.dungeon.generated` has `back_floor = true` for a back floor.

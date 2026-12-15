@@ -24,6 +24,8 @@ Every operation named here is listed with its permission and per-game support in
 - [Data-defined enemy variants (Chronicle Two)](#data-defined-enemy-variants-chronicle-two)
 - [Monster AI from Lua (`monsters.natives`, `monsters.call`,
   Chronicle)](#monster-ai-from-lua-monstersnatives-monsterscall-chronicle)
+- [Enemy stats, scale and reads added for Chronicle (`entities.*`)](#enemy-stats-scale-and-reads-added-for-chronicle-entities)
+- [Damage numbers and Ruby's orbs (`effects.damage_number`, `combat.orb_damage_set`, Chronicle)](#damage-numbers-and-rubys-orbs-effectsdamage_number-combatorb_damage_set-chronicle)
 
 ## Combat snapshot (`combat.get`)
 
@@ -437,3 +439,30 @@ game.scripts.override({id = "native.monster.run"}, function(ctx)
   return game.scripts.call({id = "native.monster.run"})
 end)
 ```
+
+## Enemy stats, scale and reads added for Chronicle (`entities.*`)
+
+`entities.set_stats` also takes these fields, which work on dormant (not yet woken) monsters too:
+
+| Field | Range | Writes |
+| --- | --- | --- |
+| `item_resist` | 0..100 | the monster's item damage rate |
+| `gold_drop_chance` | 0..100 | its Gilda drop chance |
+| `anger_frames` | 0..2147483647 | the raw anger timer word; above 0 doubles its attack damage, and script flag bits live in it, so the champion's 5177344 (0x4F0000) is accepted as is |
+| `poison` | bool | the poison timer (180 or 0) |
+
+A bad value of one of these four is refused on its own: the call still succeeds, the other fields apply, and the reply
+carries `refused = {field = reason}` (an empty object when all are good). `entities.scale_set` takes 0.05..3.0 and works
+on dormant monsters too.
+
+`entities.query {all = true}` lists every non-empty slot with `state` (0 dead, 1 dormant, 2 awake), `player_distance`,
+`entity_id`, `health` and `definition.drop_item`. The game's own hit-flash colour is not exposed; `entities.tint` is the
+mod's own.
+
+## Damage numbers and Ruby's orbs (`effects.damage_number`, `combat.orb_damage_set`, Chronicle)
+
+`effects.damage_number {entity, amount = 0-99999}` floats a native hit number (monster style) over a live enemy.
+It works in a dungeon only.
+
+`combat.orb_damage_set {damage = 0..65535}` rewrites the damage of Ruby's live orbs, in flight or charging, and returns
+`{orbs = n}`. The orbs come from `game.player.charge` (`orb_ids`).

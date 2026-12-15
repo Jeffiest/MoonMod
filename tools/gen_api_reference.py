@@ -29,7 +29,7 @@ PORTS = (
 # Where each domain is written up. A domain missing here links to the overview.
 CHAPTERS = {
     "runtime.md": ("info", "compat", "api", "events", "save", "content", "localization", "commands", "scripts",
-                   "quests", "skills", "debug", "mods"),
+                   "quests", "skills", "debug", "mods", "game"),
     "assets.md": ("resources", "audio", "text", "models", "animations"),
     "ui.md": ("ui", "input", "render"),
     "player.md": ("player", "party", "characters", "economy"),
@@ -37,7 +37,7 @@ CHAPTERS = {
     "combat.md": ("combat", "entities", "physics", "monsters", "effects"),
     "dungeons.md": ("dungeons",),
     "georama.md": ("georama",),
-    "world.md": ("world", "locations", "title", "session", "photos"),
+    "world.md": ("world", "locations", "title", "session", "photos", "fishing"),
     "online.md": ("net", "messages"),
 }
 DOMAIN_CHAPTER = {domain: chapter for chapter, domains in CHAPTERS.items() for domain in domains}
@@ -70,6 +70,9 @@ def read_port(patch: Path) -> dict:
         refused = set(re.findall(r'\{"([a-z_0-9.]+)", false', body))
         named = set(re.findall(r'"([a-z_0-9]+\.[a-z_0-9]+)"', body)) & operations.keys()
         supported |= named - refused
+    # Operations bound by the engine-ops unit (port/src/moonmod/engine_ops.cpp), listed in its `kPaths` table.
+    for table in re.finditer(r"^\+constexpr std::array<std::string_view, \d+> kPaths = \{(.*?)\};", text, re.S | re.M):
+        supported |= set(re.findall(r'"([a-z_0-9]+\.[a-z_0-9]+)"', table.group(1))) & operations.keys()
     return {"operations": operations, "events": events, "supported": supported}
 
 

@@ -21,6 +21,7 @@ Every operation named here is listed with its permission and per-game support in
 - [Playable-character motions (`animations.player_register`,
   Chronicle)](#playable-character-motions-animationsplayer_register-chronicle)
 - [Monster motions (`animations.monster_register`, Chronicle)](#monster-motions-animationsmonster_register-chronicle)
+- [Muting sound effects (`audio.se_mute_set`, Chronicle)](#muting-sound-effects-audiose_mute_set-chronicle)
 
 ## Package resources (`resources.load`)
 
@@ -307,3 +308,18 @@ and that blow's damage times `damage`. `animations.monster_unregister({id})` tak
 `SET_MOTION`) and `start` (its first frame, what `CHK_MOTION_FRM` reads while it plays) once a loaded floor model
 carries them, nil before. A mod registers up to 64. Vigil's rolls and attacks are an example
 (`tools/anim/vigil_monster_moves.py`, `MONSTER_MOVES` in `mods/moonmod.vigil/main.lua`).
+
+## Muting sound effects (`audio.se_mute_set`, Chronicle)
+
+`audio.se_mute_set {ids = {0..4095}?, group = name?, groups = {names}?}` replaces this mod's whole mute set, and
+`audio.se_mute_clear` and unloading remove it. A muted number is dropped from every sound-effect call, a mod's own
+`audio.se_play` included. The reply is `{muted, battle_bgm}`.
+
+| Group | What it mutes |
+| --- | --- |
+| `low_weapon_hp_beep` | the low weapon durability warning (`SE_WARNING`, 22) |
+| `attack_voices` | the playable characters' attack voices (14 numbers: 68-71, 83, 84, 98, 99, 113, 115, 128-130, 156) |
+| `battle_bgm` | skips the dungeon's battle-music crossfade, and floor music keeps playing |
+
+`battle_bgm` is the same single switch as `dungeons.battle_bgm_rule_set`: either one skips the whole block, music and
+ambience.
