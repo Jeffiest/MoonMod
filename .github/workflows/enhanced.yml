@@ -24,4 +24,4 @@ jobs:
           cd vendor/lua-5.5.1/src
           gcc -O2 -DLUA_USE_POSIX -o "$RUNNER_TEMP/lua" $(ls *.c | grep -v '^luac.c$') -lm
       - name: Run the Enhanced tests
-        run: "$RUNNER_TEMP/lua" tools/tests/enhanced/run.lua
+        run: $RUNNER_TEMP/lua tools/tests/enhanced/run.lua

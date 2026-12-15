@@ -2,8 +2,7 @@
 # source after the Mod Manager's own base patch, and together with rebell0w's code mods? Uses the Mod Manager's own
 # code (dcmm_core.py / modkit.py), pinned by commit. Nothing of rebell0w's is committed here.
 #
-# rebell0w/dark-cloud-mod-manager is a private repo: add a read-only token for it (and for dark-cloud-mods, if that is
-# private too) as the secret MOD_MANAGER_TOKEN. Without it the job only makes the two mods.
+# Both rebell0w repos are public and are cloned anonymously.
 name: dcmm
 
 on:
@@ -20,8 +19,6 @@ env:
 jobs:
   dcmm:
     runs-on: ubuntu-latest
-    env:
-      TOKEN: ${{ secrets.MOD_MANAGER_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,25 +34,17 @@ jobs:
           path: |
             ${{ runner.temp }}/out/MoonFactory.zip
             ${{ runner.temp }}/out/Gundorada-Enhanced.zip
-      - name: Needs the MOD_MANAGER_TOKEN secret
-        if: env.TOKEN == ''
-        run: echo "::notice::MOD_MANAGER_TOKEN is not set, so the checks against rebell0w's Mod Manager and mods are skipped"
       - uses: actions/checkout@v4
-        if: env.TOKEN != ''
         with:
           repository: rebell0w/dark-cloud-mod-manager
           ref: ${{ env.MANAGER_COMMIT }}
-          token: ${{ secrets.MOD_MANAGER_TOKEN }}
           path: ModManager
       - uses: actions/checkout@v4
-        if: env.TOKEN != ''
         with:
           repository: rebell0w/dark-cloud-mods
           ref: ${{ env.MODS_COMMIT }}
-          token: ${{ secrets.MOD_MANAGER_TOKEN }}
           path: mods
       - name: The original source with the Mod Manager's base patch (as Setup_Chronicle.bat makes it)
-        if: env.TOKEN != ''
         run: |
           repo=$(python3 -c "import json; print(json.load(open('ModManager/base/base.json'))['chronicle']['repo'])")
           sha=$(python3 -c "import json; print(json.load(open('ModManager/base/base.json'))['chronicle']['commit'])")
@@ -66,7 +55,6 @@ jobs:
           git -C Chronicle submodule update -q --init --recursive --depth 1
           git -C Chronicle apply ../ModManager/base/chronicle-base.patch
       - name: Every hunk of the MoonFactory patches goes on (the Mod Manager's own apply code)
-        if: env.TOKEN != ''
         run: |
           d=moonmod/ports/dcmm
           python3 $d/tools/apply_check.py ModManager Chronicle $d/recut/moonfactory-chronicle.patch \
@@ -74,11 +62,9 @@ jobs:
           python3 $d/tools/apply_check.py ModManager Chronicle $d/patches/moonfactory-chronicle.patch \
             $d/patches/moonfactory-kazarov.patch $d/patches/zz-dcmm-data-mods.patch
       - name: MoonFactory with rebell0w's code mods
-        if: env.TOKEN != ''
         run: |
           cp -r "$RUNNER_TEMP/out/MoonFactory" "$RUNNER_TEMP/out/Gundorada Enhanced" mods/
           python3 moonmod/ports/dcmm/tools/compat_test.py ModManager mods Chronicle
-      - name: dcmod.py test (information: rebell0w's own mods have clashes among themselves)
-        if: env.TOKEN != ''
+      - name: "dcmod.py test (information only, rebell0w's own mods have clashes among themselves)"
         continue-on-error: true
         run: python3 ModManager/dcmod.py test --base Chronicle
