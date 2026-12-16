@@ -1,0 +1,40 @@
+{
+  "comment": "MoonFactory's mod.json lists, for the rebell0w/dark-cloud-mods code mods it was checked against. load_after puts MoonFactory last in the load order (its hunks are cut so they apply on top of the others). incompatible: mods whose patches change the very lines MoonFactory changes, in a way that cannot be reconciled (see README.md).",
+  "rebell0w_mods_commit": "64099caff26478c61e118b49c254da7de3cd8f5f",
+  "rebell0w_manager_commit": "0ae7c0775bea42b0fec74192106c7da438c5e8a5",
+  "load_after": [
+    "Beyond the Walls",
+    "Chests (Creation Kit)",
+    "Companions of Terra",
+    "Dev Tools",
+    "Distant Hills",
+    "Dungeon Floors (Creation Kit)",
+    "Enemies (Creation Kit)",
+    "First Person Combat",
+    "Fishing Overhaul",
+    "Game Fixes",
+    "Georama Plus",
+    "HD Texture Loader",
+    "Instruments",
+    "Modern Camera",
+    "Modern Grass & Relief",
+    "Modern Movement",
+    "Modern Sky",
+    "More Dungeons",
+    "More Options",
+    "Norune Farmyard",
+    "Remastered World Map",
+    "Seasons",
+    "Shader Packs (Iris-style)",
+    "Shops (Creation Kit)",
+    "Waving Cloth",
+    "Weather"
+  ],
+  "incompatible": [
+    "Beyond the Walls",
+    "Companions of Terra",
+    "First Person Combat",
+    "Georama Plus",
+    "Norune Farmyard"
+  ]
+}
